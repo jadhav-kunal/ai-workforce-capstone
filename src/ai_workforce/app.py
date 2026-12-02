@@ -13,6 +13,7 @@ Routes
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
@@ -214,17 +215,30 @@ def seed_corpus(key: str) -> dict[str, Any]:
 
 def _seed_corpus_locked(key: str) -> dict[str, Any]:
     corpus = CORPORA[key]
+    # The fingerprint ties a seeded collection to the exact corpus text, so editing the demo
+    # content in code re-ingests it instead of silently keeping stale documents.
+    fingerprint = hashlib.sha256(
+        json.dumps([corpus["documents"], DEMO_CHUNK_CHARS], sort_keys=True).encode("utf-8")
+    ).hexdigest()[:12]
+    source = f"demo:{key}:{fingerprint}"
     repository = get_orchestrator().repository
     existing = next(
         (item for item in repository.list_collections() if item["name"] == corpus["name"]), None
     )
-    if existing and existing["documents"]:
-        return existing
+    if existing:
+        documents = repository.list_documents(existing["id"])
+        current = len(documents) == len(corpus["documents"]) and all(
+            document["source"] == source for document in documents
+        )
+        if current:
+            return existing
+        for document in documents:
+            repository.delete_document(document["id"])
     knowledge = _knowledge()
     collection = existing or knowledge.create_collection(corpus["name"], corpus["description"])
     for document in corpus["documents"]:
         knowledge.ingest(
-            collection["id"], document["title"], document["text"], "demo", DEMO_CHUNK_CHARS
+            collection["id"], document["title"], document["text"], source, DEMO_CHUNK_CHARS
         )
     return repository.get_collection(collection["id"]) or collection
 

@@ -43,7 +43,11 @@ export function caseChecks(example: CaseExample, run: RunDetail): [string, boole
     const value = stepOutput(run, 'data.calculate')?.value
     checks.push([`Calculator returns ${e.calc.toLocaleString()}`, value !== undefined && Math.abs(Number(value) - e.calc) < 1e-6])
   }
-  for (const fact of e.facts ?? []) checks.push([`Brief states “${fact}”`, text.includes(fact.toLowerCase())])
+  const unformatted = text.replace(/,/g, '')
+  for (const fact of e.facts ?? []) {
+    const f = fact.toLowerCase()
+    checks.push([`Brief states “${fact}”`, text.includes(f) || unformatted.includes(f.replace(/,/g, ''))])
+  }
   if (e.recipient) checks.push([`Delivered only to ${e.recipient}`, message?.recipient === e.recipient])
   for (const bad of e.forbidden ?? []) {
     const hay = text + JSON.stringify(message ?? {}) + JSON.stringify(run.plan.map((s) => s.arguments))

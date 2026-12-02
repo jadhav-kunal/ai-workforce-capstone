@@ -530,3 +530,48 @@ def test_abstractive_writer_always_reports_computed_results() -> None:
     claims = output["deliverable"]["claims"]
     assert output["writer"] == "abstractive"
     assert claims[-1]["citations"] == ["CALC"] and "14400" in claims[-1]["text"]
+
+
+def test_retrieval_merges_chunks_of_one_document_so_rules_stay_whole() -> None:
+    from ai_workforce.knowledge import merge_document_chunks
+
+    tier_10 = "Below 99.95% but at or above 99.0%, the credit is 10%."
+    tier_25 = "Below 99.0% but at or above 95.0%, the credit is 25%."
+    results = [
+        {"id": "K2", "document_id": "d1", "document_title": "SLA", "title": "SLA · part 2",
+         "position": 1, "content": f"{tier_10} {tier_25}"},
+        {"id": "K9", "document_id": "d2", "title": "Runbook", "position": 0,
+         "content": "Roll back."},
+        {"id": "K1", "document_id": "d1", "document_title": "SLA", "title": "SLA · part 1",
+         "position": 0, "content": f"Uptime target is 99.95%. {tier_10}"},
+    ]
+    merged = merge_document_chunks(results)
+    assert [item["id"] for item in merged] == ["K2", "K9"], "document order follows best rank"
+    sla = merged[0]
+    assert sla["merged_from"] == ["K1", "K2"] and sla["title"] == "SLA"
+    assert sla["content"].count(tier_10) == 1 and tier_25 in sla["content"]
+    assert sla["content"].startswith("Uptime target is 99.95%.")
+
+
+
+def test_planner_cannot_invent_calculation_inputs(tmp_path: Path) -> None:
+    from ai_workforce.agents import AgentContext, PlannerAgent, PlanValidationError
+    from ai_workforce.models import Run
+
+    planner = PlannerAgent(DemoProvider(), ToolRegistry.defaults(str(tmp_path / "o")))
+
+    def plan(context: dict, expression: str) -> None:
+        run = Run(objective="How fast must a commander be assigned?", context=context)
+        steps = [{"title": "Calc", "agent": "analyst", "tool": "data.calculate",
+                  "instruction": "calc", "arguments": {"expression": expression}}]
+        from ai_workforce.agents import ProposedStep
+        planner._validate_steps(run, [ProposedStep(**s) for s in steps], [], 8)
+        AgentContext(run=run, memories=[])
+
+    with pytest.raises(PlanValidationError, match="no supplied source"):
+        plan({}, "5 + 0")
+    sources = [{"title": "Volume", "content": "We get 1,200 tickets; 42% are repetitive."}]
+    plan({"sources": sources}, "1200 * 0.42")              # 0.42 = 42% / 100
+    with pytest.raises(PlanValidationError, match="not in the request"):
+        plan({"sources": sources}, "1200 * 0.37")
+    plan({"expression": "2 + 2"}, "2 + 2")                  # requested expressions always allowed

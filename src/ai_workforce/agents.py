@@ -163,6 +163,39 @@ class PlannerAgent:
             run, proposals, completed_tools, remaining_step_budget
         )
 
+    @staticmethod
+    def _check_grounded_expression(run: Run, expression: str) -> None:
+        """A calculation the user did not request may only use figures from the request.
+
+        The requested expression (or its repair) is always allowed. Otherwise every operand must
+        appear in the objective or a supplied source (percent conversions and the constants 1,
+        12 and 100 allowed), so the planner cannot invent inputs such as "5 + 0".
+        """
+        if run.context.get("expression"):
+            return
+        sources = " ".join(
+            str(source.get("content", source.get("text", "")) if isinstance(source, dict)
+                else source)
+            for source in run.context.get("sources", []) or []
+        )
+        known = _figures(f"{run.objective} {sources}")
+        if not sources.strip() or not known:
+            raise PlanValidationError(
+                "data.calculate is not allowed: no expression was requested and no supplied "
+                "source contains figures to compute from. Remove the calculation step."
+            )
+        allowed = known | {v * 100 for v in known} | {v / 100 for v in known} | {1.0, 12.0, 100.0}
+        unknown = [
+            value for value in _figures(expression)
+            if not any(abs(value - a) < 1e-9 for a in allowed)
+        ]
+        if unknown:
+            shown = ", ".join(f"{v:g}" for v in unknown)
+            raise PlanValidationError(
+                f"data.calculate uses figures that are not in the request or its sources "
+                f"({shown}). Use only figures that appear in the sources."
+            )
+
     def _validate_steps(
         self,
         run: Run,
@@ -184,6 +217,8 @@ class PlannerAgent:
                 arguments = self.tools.validate_arguments(proposal.tool, proposal.arguments)
             except ToolError as exc:
                 raise PlanValidationError(str(exc)) from exc
+            if proposal.tool == "data.calculate":
+                self._check_grounded_expression(run, str(arguments.get("expression", "")))
             if proposal.tool == "task.create" and "content.synthesize" not in available_outputs:
                 raise PlanValidationError(
                     "Task step requires a completed or earlier synthesis step"
@@ -211,6 +246,16 @@ class PlannerAgent:
             )
             available_outputs.add(proposal.tool)
         return result
+
+
+def _figures(text: str) -> set[float]:
+    values = set()
+    for match in re.findall(r"\d[\d,]*(?:\.\d+)?", text):
+        try:
+            values.add(float(match.replace(",", "")))
+        except ValueError:
+            continue
+    return values
 
 
 class CriticAgent:
@@ -402,11 +447,18 @@ class CriticAgent:
         if self.judge is not None and kind == "evidence" and citation_ok:
             semantic = self.judge.assess(text, support_text)
             verdict["semantic"] = semantic
-            if self.judge.strict and supported and semantic.get("verdict") == "unsupported":
+            # Strict mode passes only fully supported claims: a "partial" verdict means part of
+            # the claim (often a threshold or quantifier) is not in the source.
+            if self.judge.strict and supported and semantic.get("verdict") in {
+                "unsupported",
+                "partial",
+            }:
                 verdict["supported"] = False
+                rationale = str(semantic.get("rationale") or "").strip()
                 verdict["reason"] = (
-                    "Semantic judge: the cited passage does not support the claim's meaning."
-                )
+                    f"Semantic judge rejected the claim \"{text[:140]}\": the cited passages do "
+                    f"not support its meaning. {rationale}"
+                ).strip()
         return verdict
 
     @staticmethod

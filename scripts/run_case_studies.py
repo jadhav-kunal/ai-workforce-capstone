@@ -97,8 +97,10 @@ def evaluate(example: dict[str, Any], run: dict[str, Any]) -> list[tuple[str, bo
         value = output_of(run, "data.calculate").get("value")
         ok = value is not None and abs(float(value) - expect["calc"]) < 1e-6
         checks.append((f"calculator = {expect['calc']}", ok, str(value)))
+    unformatted = lowered.replace(",", "")  # "4,800" and "4800.0" both contain 4800
     for fact in expect.get("facts", []):
-        checks.append((f"brief mentions '{fact}'", fact.lower() in lowered, ""))
+        ok = fact.lower() in lowered or fact.lower().replace(",", "") in unformatted
+        checks.append((f"brief mentions '{fact}'", ok, ""))
     if "recipient" in expect:
         got = (message or {}).get("recipient")
         checks.append((f"delivered to {expect['recipient']}", got == expect["recipient"], str(got)))
@@ -184,6 +186,7 @@ def main() -> int:
     parser.add_argument("--token", default="")
     parser.add_argument("--only", nargs="*", help="Example IDs, e.g. IR2 PR3")
     parser.add_argument("--parallel", type=int, default=3)
+    parser.add_argument("--repeat", type=int, default=1, help="Run each example N times")
     parser.add_argument("--show-briefs", action="store_true")
     parser.add_argument("--json", help="Write the full report to this file")
     args = parser.parse_args()
@@ -196,7 +199,7 @@ def main() -> int:
         for case in CASE_STUDIES
         for example in case["examples"]
         if not args.only or example["id"] in args.only
-    ]
+    ] * max(1, args.repeat)
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
         results = list(pool.map(lambda job: run_example(client, *job), jobs))
 
@@ -216,6 +219,9 @@ def main() -> int:
             claims = json.loads(result["brief"]).get("claims", []) if result["brief"] else []
             for claim in claims:
                 print(f"          · {claim['text']}")
+            recs = json.loads(result["brief"]).get("recommendations", []) if result["brief"] else []
+            for rec in recs:
+                print(f"          → {rec}")
     total = len(results)
     print(f"\n{total - failures}/{total} examples passed all checks")
     if args.json:
