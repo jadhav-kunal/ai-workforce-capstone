@@ -542,6 +542,8 @@ class WorkforceOrchestrator:
                 self.repository.add_event(run.id, "critic.rechecked", "critic", review)
         if not review["passed"]:
             self.repository.add_event(run.id, "critic.flagged", "critic", review)
+        elif self.config.prune_unsupported:
+            self._screen_recommendations(run, step, prior_outputs)
         run.context["_draft_review"] = review
         self.repository.save_run(run)
         return review
@@ -584,6 +586,52 @@ class WorkforceOrchestrator:
             {"step_id": step.id, "removed": deliverable["pruned_claims"], "kept": len(kept)},
         )
         return True
+
+    def _screen_recommendations(
+        self, run: Run, step: Any, prior_outputs: list[dict[str, Any]]
+    ) -> None:
+        """Recommendations are free text, so the semantic judge screens them too.
+
+        Each one is judged against the verified claims and the retrieved evidence; an
+        "unsupported" one is dropped (never rewritten). If none survive, safe defaults are used.
+        """
+        judge = self.critic.judge
+        deliverable = (step.output or {}).get("deliverable")
+        if judge is None or judge.mode != "llm" or not deliverable:
+            return
+        recommendations = list(deliverable.get("recommendations", []))
+        if not recommendations:
+            return
+        # Judge against the verified claims plus every retrieved passage, so procedural advice
+        # grounded in a policy passage (e.g. "route to the approver") is not dropped.
+        passages = [
+            str(finding.get("content", ""))
+            for other in run.plan
+            for finding in (other.output or {}).get("findings", [])
+            if (other.output or {}).get("grounding_mode") == "supplied_sources"
+        ]
+        claims = [claim.get("text", "") for claim in deliverable.get("claims", [])]
+        support = " ".join(claims + passages)
+        verdicts = [(item, judge.assess(item, support)) for item in recommendations]
+        dropped = [
+            {"text": item, "reason": verdict.get("rationale", "")}
+            for item, verdict in verdicts
+            if verdict.get("verdict") == "unsupported"
+        ]
+        if not dropped:
+            return
+        kept = [item for item, verdict in verdicts if verdict.get("verdict") != "unsupported"]
+        deliverable["recommendations"] = kept or [
+            "Review the verified findings above with the accountable owner before acting.",
+            "Keep a human approval checkpoint for external actions.",
+        ]
+        deliverable["dropped_recommendations"] = dropped
+        prior_outputs[-1] = step.output
+        self.repository.save_run(run)
+        self.repository.add_event(
+            run.id, "critic.recommendations_screened", "critic",
+            {"step_id": step.id, "dropped": dropped, "kept": len(kept)},
+        )
 
     def resolve_approval(self, run_id: str, step_id: str, approved: bool) -> Run:
         run = self._require_run(run_id)

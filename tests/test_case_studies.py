@@ -73,3 +73,15 @@ def test_case_example_end_to_end(client: TestClient, case: dict, example: dict) 
         detail = client.get(f"/api/runs/{run['id']}").json()
     failures = [(name, info) for name, ok, info in harness.evaluate(example, detail) if not ok]
     assert not failures, failures
+
+
+def test_demo_corpus_reseeds_when_its_content_changes(client: TestClient, monkeypatch) -> None:
+    first = client.post("/api/knowledge/demos/returns").json()
+    assert client.post("/api/knowledge/demos/returns").json()["documents"] == 4
+    edited = [dict(doc) for doc in CORPORA["returns"]["documents"]]
+    edited[0]["text"] += " Gift cards are not refundable."
+    monkeypatch.setitem(CORPORA["returns"], "documents", edited)
+    again = client.post("/api/knowledge/demos/returns").json()
+    assert again["id"] == first["id"] and again["documents"] == 4
+    docs = client.get(f"/api/knowledge/collections/{first['id']}/documents").json()
+    assert len({doc["source"] for doc in docs}) == 1

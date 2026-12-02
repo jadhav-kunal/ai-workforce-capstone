@@ -7,7 +7,8 @@
 | **Version** | 3.0.0 (branch `feature/v3-platform`, built on `final/poster-build`) |
 | **Audience** | Team members, course reviewers, and engineers extending or operating the system |
 | **Stack** | Python 3.9+ · FastAPI · Pydantic v2 · SQLite · rank-bm25 + NumPy · React 19 · TypeScript · Vite · Tailwind v4 · TanStack Query · Recharts |
-| **Companion docs** | [ARCHITECTURE.md](ARCHITECTURE.md) (v2 view) · [API.md](API.md) · [SAFETY_AND_ETHICS.md](SAFETY_AND_ETHICS.md) · [EVALUATION.md](EVALUATION.md) |
+| **Live models** | ASU Voyager: `gpt-oss-120b` (planner, writer, reflection) · `qwen3-30b-a3b` (grounding judge) · `qwen3-embedding-4b` (retrieval vectors) |
+| **Companion docs** | [DEMO_GUIDE.md](DEMO_GUIDE.md) (Easy / Hard / Expert demo, tab by tab) · [CASE_STUDIES.md](CASE_STUDIES.md) (3 real-world problems) · [API.md](API.md) · [SAFETY_AND_ETHICS.md](SAFETY_AND_ETHICS.md) · [EVALUATION.md](EVALUATION.md) |
 
 ---
 
@@ -16,7 +17,7 @@
 1. [Purpose, goals, and non-goals](#1-purpose-goals-and-non-goals)
 2. [Requirements](#2-requirements)
 3. [Architecture at a glance](#3-architecture-at-a-glance)
-4. [The agentic control loop](#4-the-agentic-control-loop)
+4. [The agentic control loop](#4-the-agentic-control-loop), including [a live run, step by step](#41-a-live-run-step-by-step-ir2)
 5. [Run lifecycle (state machine)](#5-run-lifecycle-state-machine)
 6. [Component design](#6-component-design)
 7. [AI techniques in detail](#7-ai-techniques-in-detail)
@@ -27,7 +28,7 @@
 12. [Frontend architecture](#12-frontend-architecture)
 13. [Observability and cost](#13-observability-and-cost)
 14. [Security and threat model](#14-security-and-threat-model)
-15. [Failure modes and recovery](#15-failure-modes-and-recovery)
+15. [Failure modes and recovery](#15-failure-modes-and-recovery), including [accuracy failures found in live testing](#151-accuracy-failures-found-in-live-testing)
 16. [Evaluation methodology and results](#16-evaluation-methodology-and-results)
 17. [Testing strategy](#17-testing-strategy)
 18. [Configuration reference](#18-configuration-reference)
@@ -154,6 +155,21 @@ flowchart LR
 | Persistence | `db.py` | SQLite repository, migrations, atomic transitions |
 | Evaluation | `evaluation.py` | 4 conditions × 2 datasets, scoring, rescoring |
 
+### 3.1 Model topology (live configuration)
+
+Each model call is routed to the model that suits the task. All calls go through one OpenAI-compatible client, so any of them can be swapped through configuration.
+
+| Role | Model (ASU Voyager) | Calls per run | Typical latency | Why this model |
+|---|---|---|---|---|
+| Planner | `gpt-oss-120b`, `reasoning_effort=low` | 1 (+1 repair, +≤ 2 replans) | 6–20 s | Reliable JSON tool plans; reasoning helps with rules |
+| Writer (abstractive) | `gpt-oss-120b` | 1 (+1 revision) | 5–15 s | Fluent claims with citations; verified afterwards |
+| Grounding judge | `qwen3-30b-a3b` | 1 per claim + 1 per recommendation, in parallel | about 1 s each | Narrow classification task: 10/10 on our hard-case set at 1.6 s median, against 4.7 s for gpt-oss-120b |
+| Retrieval embeddings | `qwen3-embedding-4b` (2,560-d) | 1 per search + 1 per ingested chunk | < 0.5 s | Clear relevant/irrelevant separation (0.71 vs 0.30 cosine on a probe) |
+| Reflection | `gpt-oss-120b` | 1 | 2–5 s | Two-sentence critique grounded in the claims and side effects |
+| Offline fallback | `DemoProvider` + hashing embeddings + lexical judge | — | < 50 ms per run | CI, grading without a key, and the demo fallback |
+
+A typical live run makes 8–14 model calls, uses 8–25k tokens, and takes 15–45 s (`scripts/run_case_studies.py` prints all three per run).
+
 ---
 
 ## 4. The agentic control loop
@@ -209,6 +225,28 @@ sequenceDiagram
 
 **Budgets** are enforced in code: 8 step attempts, 2 replans, 1 plan repair, and 1 writer revision per run. Each step's output is persisted *before* the next step starts, so a crash resumes at the next incomplete step, and completed steps are never re-run.
 
+### 4.1 A live run, step by step (IR2)
+
+Case study IR2 (see [CASE_STUDIES.md](CASE_STUDIES.md)): *"Calculate the November service credit owed to Marlow & Finch after incident INC-2291 … and send it to the customer success lead for review."* The inputs are two pasted sources (the incident summary and the account record), the Kestrel Pay knowledge base, the expression `48000 * 0.10`, and recipient `customer-success-lead@example.com`. Timings come from the final verification run (wall time 28.8 s, 10 model calls, 8,455 input and 1,700 output tokens).
+
+| # | Component | What happens | Evidence in the console |
+|---|---|---|---|
+| 1 | API → Orchestrator | `POST /api/runs` stores the run as `queued` and returns 202. A background task claims it (CAS `queued → running`) | Audit: `run.created`, `run.started` |
+| 2 | Manager | Recalls 3 lessons (relevance × quality × recency); sets the budget | Pipeline: *Manager · 3 lessons* |
+| 3 | Planner (gpt-oss-120b, 6.7 s) | Proposes 4 typed steps: `knowledge.search` → `data.calculate("48000 * 0.10")` → `content.synthesize` → `app.message` | Trace: `planner → llm.plan` (2,172 tokens) |
+| 4 | Validator (code) | Each tool exists and its arguments fit the schema; risk copied from the registry (`app.message` = high); recipient pinned; the calculation uses the requested expression | Audit: `plan.created` |
+| 5 | Policy | Low-risk steps `allow`; `app.message` `require_approval` | Plan tab: policy line per step |
+| 6 | Researcher (0.7 s) | Guardrail scan (nothing quarantined), then hybrid search over S1, S2 and the 7 KB chunks. RRF fusion and MMR; the **two SLA chunks are merged** into one passage holding the whole tier table | Evidence tab: S1, S2, K2 "Enterprise SLA terms" (BM25 #1, dense #1) |
+| 7 | Analyst (0.2 ms) | Sandboxed AST calculator: `48000 * 0.10 = 4800.0` | Outputs: *Safe calculator* |
+| 8 | Writer (gpt-oss-120b, 14.3 s) | Drafts 5 claims as JSON. Code repairs citations, rebuilds the markers, and appends CALC if it is missing | Brief tab: claims with S/K/CALC chips |
+| 9 | Critic + judge (qwen3-30b, 3.7 s, in parallel) | Citation IDs exist; numbers match their cited support; the judge rates each claim (strict: only "supported" passes); recommendations screened | Brief tab: 95–100% semantic support; faithfulness 96% |
+| 10 | Policy gate | `app.message` pauses. Status `waiting_approval`; SSE pushes `approval.requested`; toast and Approvals badge | Approval card: exact action, policy reason, critic verdict |
+| 11 | Human | Approves step `step_…` (bound to run + step; CAS `waiting_approval → queued`) | Audit: `approval.granted`, `run.resumed` |
+| 12 | Operator (< 1 ms) | Writes one message to the simulated outbox with idempotency key `run_id:step_id` | Outputs: message `msg_…` to the customer success lead |
+| 13 | Critic → memory (3.3 s) | Quality score, reflection grounded in the claims and side effects, lesson plus insights stored | Reflection card; Memory page |
+
+The trace shows two `run` root spans, before and after the approval pause; the gap between them is the human decision.
+
 ---
 
 ## 5. Run lifecycle (state machine)
@@ -262,6 +300,7 @@ The manager recalls up to three lessons and attaches the budget. Lessons are **a
   - `app.message` and `task.create` must come after `content.synthesize`.
   - The message recipient must equal the user's recipient, and is then forcibly pinned.
   - The plan fits the remaining step budget.
+  - **Calculations are grounded** (`_check_grounded_expression`). A requested expression is always allowed. Otherwise every operand must appear in the objective or a supplied source (percent conversions and the constants 1, 12 and 100 are allowed), and with no sources no calculation is allowed at all. Live testing caught the planner inventing `5 + 0` for a question that had no numbers.
 - On failure: one repair round with the validation error, then the deterministic fallback planner. Both are logged as `plan.invalid`, `plan.repaired`, or `plan.fallback`.
 
 ### 6.4 Tool registry (`tools.py`)
@@ -284,6 +323,8 @@ Ingestion pipeline: **guardrail scan → sentence-aware chunking with one-senten
 - A document whose injection score reaches the policy `quarantine_threshold` (default 0.7) is still stored, so reviewers can see it, but it is excluded from retrieval.
 - Chunks are cited as `K1…Kn`, and supplied sources as `S1…Sn`.
 - If the embedder changes after ingestion, vectors are recomputed on the fly, so old data never silently mixes two vector spaces.
+- **Small-to-big context assembly** (`merge_document_chunks`). When several retrieved chunks come from the same document, they are stitched back together in document order, with the overlap sentence removed, into one passage that keeps the best chunk's ID and rank. Live testing showed why: the SLA's credit-tier rule was split across two chunks, and the model (and the judge, which saw only one chunk) concluded "no credit is owed". After merging, IR2 was correct in 6 of 6 repeats, against 1 of 3 before.
+- **Demo corpora are content-fingerprinted.** Each seeded document records `demo:<corpus>:<sha256 of the content>`. If the content in code changes, the collection is re-ingested instead of keeping stale text.
 
 ### 6.6 Writer: extractive or abstractive (`SynthesisTool`)
 
@@ -313,7 +354,13 @@ Three layers per claim:
    - `llm`: an LLM-as-judge prompt returning `{verdict, confidence, rationale}` as strict JSON. It falls back to lexical on any parse or transport error.
    - `off`
 
-Run-level **faithfulness** is the mean semantic score over evidence claims. The judge is advisory by default. With `AI_WORKFORCE_JUDGE_STRICT=true`, an "unsupported" verdict fails the claim, which triggers the existing revise-then-replan loop.
+Run-level **faithfulness** is the mean semantic score over evidence claims. The judge is advisory by default. With `AI_WORKFORCE_JUDGE_STRICT=true` (the live configuration):
+
+- **Only "supported" passes.** A "partial" verdict fails too, because in testing the judges labelled subtle threshold and quantifier errors ("contracts *under* $250,000 need CFO approval") as *partial*.
+- A failed claim goes back to the writer with the judge's rationale as the critic note (one revision). If it still fails it is pruned, or the run replans.
+- **Recommendations are screened** (`_screen_recommendations`) against the verified claims plus all retrieved evidence. Unsupported ones are dropped and recorded as `critic.recommendations_screened`.
+
+The judge reduces errors but is not infallible. That is why every side effect still waits for a human.
 
 ### 6.8 Memory (`db.py`)
 
@@ -342,6 +389,10 @@ Run-level **faithfulness** is the mean semantic score over evidence claims. The 
 | **Sentence-aware chunking with overlap** | `chunk_text` | Never splits a sentence or a decimal; the overlap keeps context across chunk boundaries |
 | **Grounded generation (extractive)** / generate-then-verify (abstractive) | Writer | Hallucination control by construction, or by verification |
 | **LLM-as-judge** with deterministic fallback | `SemanticJudge` | Semantic faithfulness beyond string checks |
+| **Model routing** (big model plans and writes, small fast model judges) | `app.get_orchestrator` | Accuracy where it matters, latency where it doesn't; parallel judge calls carry the trace context (`contextvars`) |
+| **Small-to-big retrieval** (chunk stitching) | `knowledge.merge_document_chunks` | Rules and tables are never handed to the model half-cut |
+| **Self-correction loop**: critique → revise → prune | Orchestrator `_verify_and_revise` | The judge's rationale becomes the revision note; remaining unsupported claims are removed, never invented |
+| **Deterministic guards around generation** (citation repair, required results, grounded calculations) | Writer, validator | Turn prompt advice ("cite your source", "don't invent numbers") into code invariants |
 | **Prompt-injection defence in depth** | Guardrails + quarantine + pinned recipient + policy | See §8 and §14 |
 | **Episodic memory with decay and reinforcement** | `recall_memories`, `feedback` | Recency- and quality-weighted recall; human signal shapes future planning |
 | **Bounded autonomy** | Budgets, policy, approval | The agent can adapt but cannot run away or act unilaterally |
@@ -549,6 +600,21 @@ web/src
 | Telemetry write fails | Exception in the span sink | Swallowed by design; telemetry never breaks a run | — |
 | Browser connection starvation | — | One SSE per tab, bfcache-aware, fetch timeouts, background polling | — |
 
+### 15.1 Accuracy failures found in live testing
+
+Running the case studies live, and reading every claim rather than only the pass/fail checks, surfaced failures that the offline suite could not. Each one was fixed in code, not by relaxing a check.
+
+| # | What we observed (live) | Root cause | Fix | Verified by |
+|---|---|---|---|---|
+| 1 | IR2 brief concluded "no service credit is owed" | The SLA tier table was split across two chunks; the model and the judge each saw half | Small-to-big chunk merging (§6.5) | IR2 6/6 correct (was 1/3); unit test |
+| 2 | A claim restated 99.70% while citing only the contract | The model cites where a conclusion comes from, not where its figure comes from | Deterministic citation repair (§6.6) | Unit test; live IR2 |
+| 3 | "That is 360 inspections per day" with no source | Model arithmetic | Prompt rule plus critic number check plus pruning; the knowledge base now states derived capacity explicitly | Unit test (pruning) |
+| 4 | Planner added `data.calculate("5 + 0")` to a question with no numbers | Recalled lessons say "verify calculations" | Validator rejects ungrounded operands; repair or fallback | Unit test; IR1 repeats plan search → write only |
+| 5 | A subtle threshold error ("under $250,000 → CFO") passed the judge | Judges label such errors *partial*, and strict mode only rejected *unsupported* | Strict mode rejects partial; hard-case judge benchmark (8 models, 10 cases) | 18/18 live runs reviewed claim by claim |
+| 6 | Recommendations like "confirm no credit is due" | Recommendations were never verified | Recommendation screening plus "actions only" writer rule | Live review |
+| 7 | Writer sometimes omitted the computed result | The model spent its 5 claims on passages | CALC and DATA claims are always appended | Unit test |
+| 8 | Console froze after about 5 page loads | Per-page SSE streams kept open by the browser's back/forward cache exhausted the 6-socket pool | One stream per tab, closed on `pagehide` (§11) | 12/12 UI scenarios, 0 console errors |
+
 ---
 
 ## 16. Evaluation methodology and results
@@ -577,6 +643,8 @@ web/src
 
 On FinQA, P reaches **63.6% (42/66)** task success, against B0 62.1% and B1 0%: the fixed pipeline cannot derive expressions.
 
+**Real-world case studies (v3, live).** There are 3 problems × 3 examples with hand-checkable answers (`docs/CASE_STUDIES.md`), replayed by `scripts/run_case_studies.py`. After the fixes in §15.1, repeated live rounds on Voyager passed **all checks in every round** (most recently 9/9 plus IR1 3/3, then 18/18 with every claim and recommendation read by hand). Runs took 15–45 s, with 8–15 model calls each. The three demo examples (IR1, IR2, PR3) were also driven through the browser: all checks passed with 0 console errors (see [DEMO_GUIDE.md](DEMO_GUIDE.md)).
+
 **Offline reproducibility check (v3).** A fresh `workforce eval` on this branch reproduces `artifacts/evaluation/final-offline/summary.md` **line for line**, excluding commit and latency lines. The v3 features are opt-in through the application settings, so the benchmarked behaviour is unchanged.
 
 **Interpretation.**
@@ -592,7 +660,7 @@ On FinQA, P reaches **63.6% (42/66)** task success, against B0 62.1% and B1 0%: 
 
 | Layer | What | How to run |
 |---|---|---|
-| Unit and integration | **109 tests**, run on Python 3.9 and 3.14: tools, workflow, idempotency, concurrency, evaluation, and the v3 platform (retrieval maths, guardrails, policy monotonicity, tracing, memory, knowledge base, SSE, auth, LLM-path fakes) | `pytest` |
+| Unit and integration | **112 tests**, run on Python 3.9 and 3.14: tools, workflow, idempotency, concurrency, evaluation, and the v3 platform (retrieval maths, guardrails, policy monotonicity, tracing, memory, knowledge base, SSE, auth, LLM-path fakes) | `pytest` |
 | Static | ruff (E, F, I, UP); TypeScript strict `tsc --noEmit` | `make check` |
 | End-to-end UI | **12 auto-graded scenarios (L1–L12, 44 checks)** driven through the real React console in headless Chrome: approve, reject, injection, forged approval, sandbox, recovery, memory, analytics with a governed task, knowledge-base RAG | Scenario library in the console; each run shows *n/n checks* |
 | Case studies | 3 real-world problems × 3 examples with expected answers: offline in CI (`tests/test_case_studies.py`), and live through `scripts/run_case_studies.py`. 3 live rounds of 9/9 on ASU Voyager | `python scripts/run_case_studies.py` |
@@ -630,7 +698,7 @@ The final end-to-end pass recorded **44/44 checks and 0 console errors**.
 # Backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-pytest                                   # 109 tests, offline
+pytest                                   # 112 tests, offline
 
 # Frontend (Node 20+)
 make web                                 # builds into src/ai_workforce/web
