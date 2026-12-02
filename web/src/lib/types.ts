@@ -335,3 +335,50 @@ export interface Evaluation {
     >
   >
 }
+
+export interface CaseExample {
+  id: string
+  level: 'Easy' | 'Medium' | 'Hard' | 'Expert'
+  title: string
+  concept: string
+  objective: string
+  sources: [string, string][]
+  expression?: string
+  table?: { columns: string[]; rows: (string | number)[][] }
+  task?: { assignee: string; priority: 'low' | 'medium' | 'high'; title?: string }
+  send: boolean
+  recipient?: string
+  subject?: string
+  decision: 'approve' | 'reject' | null
+  expect: {
+    status: string
+    calc?: number
+    facts?: string[]
+    recipient?: string
+    forbidden?: string[]
+    quarantined?: string
+    task_assignee?: string
+    data_claim?: boolean
+    no_message?: boolean
+  }
+  talking_point: string
+}
+
+export interface CaseStudy {
+  id: string
+  title: string
+  organization: string
+  knowledge: string
+  problem: string
+  stakeholders: string[]
+  why_agentic: string[]
+  examples: CaseExample[]
+}
+
+export interface DemoCorpus {
+  key: string
+  name: string
+  description: string
+  documents: string[]
+  collection: Collection | null
+}

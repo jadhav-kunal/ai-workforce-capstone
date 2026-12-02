@@ -31,7 +31,9 @@ pip install -e '.[dev]' && make web          # build the console into the packag
 AI_WORKFORCE_PROVIDER=demo workforce serve   # open http://127.0.0.1:8000  (v2 dashboard: /classic)
 ```
 
-The 12 auto-graded scenarios (L1–L12) in **New run** exercise every capability offline. The v3 features are opt-in through app settings, so the committed benchmark in `artifacts/evaluation/` still reproduces exactly.
+**Real-world case studies:** [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md) has three problem statements (payment-outage SLA credits, vendor selection under procurement policy, a post-holiday returns surge). Each has its own knowledge base and three auto-graded examples on the console's **Case studies** page. `python scripts/run_case_studies.py` replays all nine against a running server. They pass live on ASU Voyager and offline in CI.
+
+The 12 auto-graded scenarios (L1–L12) in **New run** exercise every capability, online or offline. The v3 features are opt-in through app settings, so the committed benchmark in `artifacts/evaluation/` still reproduces exactly.
 
 ## Table of contents
 

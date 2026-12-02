@@ -169,7 +169,17 @@ export default function Dashboard() {
         </Card>
 
         <Card>
-          <CardHeader title="Try a scenario" subtitle="Twelve auto-graded scenarios, easy → expert" icon={ShieldCheck} action={<Link to="/new" className="text-[13px] text-accent hover:underline">Open library</Link>} />
+          <CardHeader
+            title="Try a scenario"
+            subtitle="Twelve capability scenarios plus three real-world case studies"
+            icon={ShieldCheck}
+            action={
+              <span className="flex gap-3">
+                <Link to="/cases" className="text-[13px] font-medium text-accent hover:underline">Case studies</Link>
+                <Link to="/new" className="text-[13px] text-accent hover:underline">Library</Link>
+              </span>
+            }
+          />
           <div className="grid gap-2 sm:grid-cols-2">
             {SCENARIOS.filter((s) => ['L3', 'L6', 'L9', 'L11', 'L12', 'L10'].includes(s.id)).map((s) => (
               <Link key={s.id} to={`/new?scenario=${s.id}`} className="rounded-lg border border-line p-3 hover:border-accent/50 hover:bg-panel-2">

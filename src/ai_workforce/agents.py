@@ -1,4 +1,6 @@
+import contextvars
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -239,10 +241,19 @@ class CriticAgent:
             if output.get("deliverable"):
                 deliverable = output["deliverable"]
         claims = deliverable.get("claims", [])
-        verdicts = [
-            self._check_claim(claim, passages, calculations, source_count, analyses)
-            for claim in claims
-        ]
+        def check(claim: dict[str, Any]) -> dict[str, Any]:
+            return self._check_claim(claim, passages, calculations, source_count, analyses)
+
+        if self.judge is not None and self.judge.mode == "llm" and len(claims) > 1:
+            # LLM-judge calls are independent: run them concurrently, carrying the tracing
+            # context into each worker so every llm.judge span stays attached to this run.
+            with ThreadPoolExecutor(max_workers=min(4, len(claims))) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, check, claim) for claim in claims
+                ]
+                verdicts = [future.result() for future in futures]
+        else:
+            verdicts = [check(claim) for claim in claims]
         passed = bool(verdicts) and all(verdict["supported"] for verdict in verdicts)
         notes = [verdict["reason"] for verdict in verdicts if not verdict["supported"]]
         extra: dict[str, Any] = {}
@@ -273,11 +284,29 @@ class CriticAgent:
         score = 1.0 if grounded and has_external_evidence and all_completed else 0.85
         if not grounded or not all_completed:
             score = 0.6
+        brief = next(
+            (step.output["deliverable"] for step in completed if step.output.get("deliverable")),
+            {},
+        )
+        claims = [claim.get("text", "") for claim in brief.get("claims", [])][:5]
+        actions = []
+        for step in completed:
+            if step.output.get("message"):
+                recipient = step.output["message"].get("recipient")
+                actions.append(f"message sent to {recipient} after human approval")
+            if step.output.get("task"):
+                actions.append(f"task created for {step.output['task'].get('assignee')}")
         reflection = self.provider.complete(
-            "You are a concise quality critic for a governed agent system. Reply in at most "
-            "two plain-text sentences, with no Markdown, headings, or lists.",
+            "You are a concise quality critic for a governed agent system. You see the run "
+            "that already happened: its objective, the claims the writer produced, and the "
+            "verification result. In at most two plain-text sentences (no Markdown), say how "
+            "well the brief answered the objective and name one concrete improvement for the "
+            "next similar run. Treat the listed side effects as already done. Do not ask for more "
+            "inputs.",
             f"Review objective {run.objective!r}; grounding passed={grounded}; "
-            f"completed tools={[step.tool for step in completed]}.",
+            f"completed tools={[step.tool for step in completed]}; claims={claims}; "
+            f"critic notes={draft_review.get('notes', [])}; "
+            f"side effects executed={actions or ['none requested']}.",
         )
         focus = ", ".join(extract_terms(run.objective)[:3]) or "general work"
         lesson = (
@@ -346,7 +375,9 @@ class CriticAgent:
                     )
         claim_numbers = self._numbers(text_without_citations)
         supported_numbers = self._numbers(support_text)
-        number_ok = claim_numbers.issubset(supported_numbers)
+        number_ok = claim_numbers.issubset(supported_numbers) or self._values_supported(
+            claim_numbers, supported_numbers
+        )
         citation_ok = bool(citations) and not invalid_citations
         supported = citation_ok and number_ok
         if invalid_citations:
@@ -354,7 +385,11 @@ class CriticAgent:
         elif not citations:
             reason = "Claim has no citation."
         elif not number_ok:
-            reason = "Claim contains a number not found in its supporting observation."
+            missing = ", ".join(sorted(claim_numbers - supported_numbers))
+            reason = (
+                "Claim contains a number not found in its supporting observation "
+                f"(unsupported: {missing}). Use only figures from the cited sources or CALC."
+            )
         else:
             reason = "Citation and numeric checks passed."
         verdict = {
@@ -373,6 +408,15 @@ class CriticAgent:
                     "Semantic judge: the cited passage does not support the claim's meaning."
                 )
         return verdict
+
+    @staticmethod
+    def _values_supported(claim: set[str], support: set[str]) -> bool:
+        """Numeric equality regardless of formatting, e.g. "4,800" == "4800.0"."""
+        try:
+            values = {float(item) for item in support}
+            return all(any(abs(float(n) - v) < 1e-9 for v in values) for n in claim)
+        except ValueError:
+            return False
 
     @staticmethod
     def _numbers(value: str) -> set[str]:

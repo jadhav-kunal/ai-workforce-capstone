@@ -45,6 +45,7 @@ class ExecutionConfig:
     # v3 options. Defaults reproduce the benchmarked v2 behaviour.
     memory_mode: str = "bm25"  # "bm25" | "adaptive" (relevance x quality x recency, pins)
     learn_insights: bool = False  # store run-specific observations next to each lesson
+    prune_unsupported: bool = False  # drop claims still unsupported after the revision
 
 
 class WorkforceOrchestrator:
@@ -535,11 +536,54 @@ class WorkforceOrchestrator:
             )
             review = self.critic.evaluate_draft(run)
             self.repository.add_event(run.id, "critic.rechecked", "critic", review)
+        if not review["passed"] and self.config.prune_unsupported:
+            if self._prune_unsupported(run, step, review, prior_outputs):
+                review = self.critic.evaluate_draft(run)
+                self.repository.add_event(run.id, "critic.rechecked", "critic", review)
         if not review["passed"]:
             self.repository.add_event(run.id, "critic.flagged", "critic", review)
         run.context["_draft_review"] = review
         self.repository.save_run(run)
         return review
+
+    def _prune_unsupported(
+        self,
+        run: Run,
+        step: Any,
+        review: dict[str, Any],
+        prior_outputs: list[dict[str, Any]],
+    ) -> bool:
+        """Remove claims that are still unsupported after the revision; keep verified ones.
+
+        This only ever deletes content, so it cannot introduce an ungrounded statement. If no
+        verified evidence claim would remain, nothing is pruned and the normal replan path runs.
+        """
+        deliverable = (step.output or {}).get("deliverable")
+        if not deliverable:
+            return False
+        unsupported = {
+            verdict["text"] for verdict in review["claim_verdicts"] if not verdict["supported"]
+        }
+        kept = [claim for claim in deliverable["claims"] if claim["text"] not in unsupported]
+        removed = [claim for claim in deliverable["claims"] if claim["text"] in unsupported]
+        if not removed or not any(claim["kind"] != "disclosure" for claim in kept):
+            return False
+        deliverable["claims"] = kept
+        deliverable["executive_summary"] = " ".join(claim["text"] for claim in kept)
+        deliverable["pruned_claims"] = [
+            {"text": verdict["text"], "reason": verdict["reason"]}
+            for verdict in review["claim_verdicts"]
+            if not verdict["supported"]
+        ]
+        prior_outputs[-1] = step.output
+        self.repository.save_run(run)
+        self.repository.add_event(
+            run.id,
+            "critic.pruned",
+            "critic",
+            {"step_id": step.id, "removed": deliverable["pruned_claims"], "kept": len(kept)},
+        )
+        return True
 
     def resolve_approval(self, run_id: str, step_id: str, approved: bool) -> Run:
         run = self._require_run(run_id)

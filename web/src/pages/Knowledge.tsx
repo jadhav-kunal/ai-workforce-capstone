@@ -38,11 +38,16 @@ export default function Knowledge() {
   }
 
   const seed = useMutation({
-    mutationFn: api.seedDemo,
-    onSuccess: (collection) => {
-      setSelected(collection.id)
+    mutationFn: async () => {
+      const corpora = await api.demoCorpora()
+      return Promise.all(corpora.map((corpus) => api.seedCorpus(corpus.key)))
+    },
+    onSuccess: (seeded) => {
+      setSelected(seeded[seeded.length - 1].id)
       invalidate()
-      toast.success('Demo handbook ingested', { description: 'Four documents, one of them poisoned on purpose.' })
+      toast.success(`${seeded.length} demo knowledge bases ready`, {
+        description: 'Support, incident response, procurement, and returns, each with documents and one poisoned source.',
+      })
     },
   })
   const create = useMutation({
@@ -95,7 +100,7 @@ export default function Knowledge() {
         description="Persistent RAG corpus: documents are scanned by guardrails, split into sentence-aware overlapping chunks, embedded, and retrieved with BM25 + dense vectors fused by Reciprocal Rank Fusion, then diversified with MMR."
         actions={
           <Button icon={Sparkles} loading={seed.isPending} onClick={() => seed.mutate()}>
-            Load demo handbook
+            Load demo knowledge bases
           </Button>
         }
       />

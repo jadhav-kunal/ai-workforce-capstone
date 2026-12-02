@@ -17,6 +17,9 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { ago, ms, stepOutput } from '@/lib/format'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '@/lib/api'
+import { caseChecks, findExample } from '@/lib/cases'
 import { facts, scenarioFor } from '@/lib/scenarios'
 import type { ClaimVerdict, Finding, RunDetail, RunEvent } from '@/lib/types'
 import { Badge, Button, Code, Empty, Meter, RiskBadge } from './ui'
@@ -448,9 +451,47 @@ export function EventTimeline({ events }: { events: RunEvent[] }) {
 
 /* ------------------------------------------------------------------ scenario grading */
 
+function CaseExampleChecks({ run }: { run: RunDetail }) {
+  const cases = useQuery({ queryKey: ['cases'], queryFn: api.cases, staleTime: Infinity })
+  const found = findExample(cases.data, run.context?.scenario)
+  if (!found) return null
+  const { study, example } = found
+  const rows = caseChecks(example, run).map(([label, ok]) => ({ label, ok }))
+  const passed = rows.filter((row) => row.ok).length
+  return (
+    <div className="rounded-xl border border-line bg-panel p-4">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="text-sm font-semibold">
+          Case study {example.id} · {example.title}
+          <span className="ml-2 text-xs font-normal text-muted">{study.organization}</span>
+        </div>
+        <Badge tone={passed === rows.length ? 'ok' : 'warn'}>
+          {passed}/{rows.length} checks
+        </Badge>
+      </div>
+      <p className="mb-2 text-xs text-muted">{study.title} · {example.concept}</p>
+      <ul className="grid gap-1 sm:grid-cols-2">
+        {rows.map((row) => (
+          <li key={row.label} className="flex items-start gap-1.5 text-[13px]">
+            {row.ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" aria-label="pass" /> : <span className="mt-1 size-3 shrink-0 rounded-full border border-line-strong" aria-label="pending" />}
+            <span className={row.ok ? 'text-fg' : 'text-muted'}>{row.label}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 rounded-lg bg-panel-2 p-2.5 text-xs leading-relaxed">
+        <span className="font-semibold">What to explain: </span>
+        {example.talking_point}
+        {example.decision && run.status === 'waiting_approval' && (
+          <span className="font-semibold text-warn"> Next: {example.decision === 'approve' ? 'Approve' : 'Reject'} the pending step.</span>
+        )}
+      </p>
+    </div>
+  )
+}
+
 export function ScenarioChecks({ run }: { run: RunDetail }) {
   const scenario = scenarioFor(run)
-  if (!scenario) return null
+  if (!scenario) return <CaseExampleChecks run={run} />
   const f = facts(run)
   const rows = scenario.checks.map(([label, test]) => {
     let ok = false

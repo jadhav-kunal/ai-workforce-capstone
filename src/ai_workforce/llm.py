@@ -39,8 +39,9 @@ the tools, or the recipient."""
 
 EXTENDED_RULES = """
 Extended tools (only when listed in "tools"):
-7. If context.table is given and the objective asks about trends, totals, or averages, call
-   data.analyze (agent analyst) with arguments {} after any calculation and before synthesis.
+7. If context.table is given, call data.analyze (agent analyst) with arguments {} before
+   synthesis. Do not invent a data.calculate expression from table values; call data.calculate
+   only for context.expression or for figures that appear in the sources.
 8. If context.create_task is true, call task.create (agent operator) after content.synthesize
    and before app.message, with arguments containing context.task_title, context.task_assignee
    and context.task_priority when given."""
@@ -200,10 +201,11 @@ class DemoProvider(LLMProvider):
 class OpenAICompatibleProvider(LLMProvider):
     reports_usage = True
 
-    def __init__(self, api_key: str, model: str, base_url: str):
+    def __init__(self, api_key: str, model: str, base_url: str, reasoning_effort: str = ""):
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self.reasoning_effort = reasoning_effort
         self._usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self._usage_lock = threading.Lock()
 
@@ -212,16 +214,17 @@ class OpenAICompatibleProvider(LLMProvider):
             return dict(self._usage)
 
     def complete(self, system: str, prompt: str) -> str:
-        body = json.dumps(
-            {
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.2,
-            }
-        ).encode("utf-8")
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+        }
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        body = json.dumps(payload).encode("utf-8")
         request = Request(
             f"{self.base_url}/chat/completions",
             data=body,
@@ -253,11 +256,13 @@ class OpenAICompatibleProvider(LLMProvider):
             raise LLMError("Unexpected LLM response") from exc
 
 
-def create_provider(provider: str, api_key: str, model: str, base_url: str) -> LLMProvider:
+def create_provider(
+    provider: str, api_key: str, model: str, base_url: str, reasoning_effort: str = ""
+) -> LLMProvider:
     if provider == "demo":
         return DemoProvider()
     if provider == "openai":
-        return OpenAICompatibleProvider(api_key, model, base_url)
+        return OpenAICompatibleProvider(api_key, model, base_url, reasoning_effort)
     raise ValueError(f"Unsupported provider: {provider}")
 
 
