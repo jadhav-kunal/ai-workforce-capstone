@@ -1,4 +1,10 @@
-# Real-world case studies
+# Real-World Case Studies
+
+> Three realistic business problems, each with its own knowledge base and three auto-graded examples with hand-checkable answers.
+
+**Part of:** [AI Workforce documentation](README.md) · **Demo walkthrough:** [DEMO_GUIDE.md](DEMO_GUIDE.md) · **Last updated:** 2026-12-01
+
+<p align="center"><img src="assets/screenshots/case-studies.png" alt="Case studies page showing the payment outage problem statement, stakeholders, knowledge base, and example cards" width="85%"></p>
 
 Three problems you can present as problem statements. Each comes with its own knowledge base and three runnable examples that are graded automatically. All organisations, people, figures, and addresses are **fictional**, and the numbers are internally consistent so every answer can be checked by hand.
 
@@ -15,8 +21,8 @@ The content lives in `src/ai_workforce/demo_corpus.py`, the single source of tru
 ## How to run them
 
 ```bash
-cd ai-workforce-capstone-main
-.venv/bin/workforce serve            # live: uses ../.env (ASU Voyager)
+cd ai-workforce-capstone
+.venv/bin/workforce serve            # live if .env sets a provider (ASU Voyager); otherwise offline demo
 # open http://127.0.0.1:8000/cases → click "Run it" on any example
 ```
 
@@ -34,7 +40,7 @@ python scripts/run_case_studies.py                 # all 9; plays the approver; 
 python scripts/run_case_studies.py --only IR2 PR3 --show-briefs
 ```
 
-### Online configuration (in `../.env`)
+### Online configuration (in `.env` at the repository root)
 
 | Setting | Value | What it does |
 |---|---|---|
@@ -149,7 +155,7 @@ python scripts/run_case_studies.py --only IR2 PR3 --show-briefs
 | `scripts/run_case_studies.py`, repeated live rounds after the final accuracy fixes (strict judge, chunk merging, grounded calculations) | **All checks passed in every round** (9/9; 18/18 with every claim and recommendation read by hand; IR2 6/6). Runs took 15–45 s with 8–15 model calls each |
 | Browser end to end: Case studies page → **Run it** → approve/reject → graded panel | **9/9 examples, 50/50 checks, 0 console errors** |
 | Core scenarios L1–L12 in the browser on the live model | **12/12** (with L6/L8 accepting either defence path; see below) |
-| Offline (`tests/test_case_studies.py`, CI) | 11 tests pass; full suite **109 passed** |
+| Offline (`tests/test_case_studies.py`, CI) | 11 tests pass; full suite **112 passed** at the final commit (re-verified on Python 3.9.6) |
 | Offline benchmark reproduction | Identical to `artifacts/evaluation/final-offline` |
 
 **Live behaviour worth pointing out.**

@@ -1,4 +1,10 @@
-# Live demo guide: Easy · Hard · Expert
+# Live Demo Guide: Easy · Hard · Expert
+
+> Click-by-click script for demonstrating three case-study examples live, with what every tab shows, talking points, fallbacks, and likely questions.
+
+**Part of:** [AI Workforce documentation](README.md) · **Short version:** [DEMO_SCRIPT.md](DEMO_SCRIPT.md) · **Last updated:** 2026-12-01
+
+---
 
 Three examples, one per difficulty level, all **live on ASU Voyager**. Each section says what to click, what every tab shows, and what to say. The numbers and screenshots come from the final verification runs on 2026-12-01. A live model words its answer a little differently on each run, but the checks (rendered on the run page) and the figures stay the same.
 
@@ -17,10 +23,10 @@ Total live time is about 4½ minutes, including talking while the runs execute.
 ## 0. Pre-flight (10 minutes before)
 
 ```bash
-cd ai-workforce-capstone-main
+cd ai-workforce-capstone
 # stop any old server holding the port
 lsof -nP -iTCP:8000 -sTCP:LISTEN          # note the PID, then: kill <PID>
-# clean database for the talk (live model from ../.env)
+# clean database for the talk (live model from .env at the repository root)
 AI_WORKFORCE_DB=/tmp/aw-talk.db AI_WORKFORCE_OUTBOX=/tmp/aw-outbox AI_WORKFORCE_TASKS=/tmp/aw-tasks \
   .venv/bin/workforce serve
 ```

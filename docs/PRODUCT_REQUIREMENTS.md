@@ -1,5 +1,11 @@
 # Product Requirements Document
 
+> Who AI Workforce is for, what it must do, and how we know it succeeded.
+
+**Part of:** [AI Workforce documentation](README.md) · **Status:** All "Must" requirements implemented (v3.0.0) · **Last updated:** 2026-12-01
+
+---
+
 ## Product statement
 
 AI Workforce lets a user delegate a business outcome to a governed team of software agents. The system decomposes the outcome, invokes bounded tools, exposes its work, requests approval for consequential actions, and learns a reusable lesson from the result.
@@ -24,19 +30,25 @@ Most agent demos optimize for an impressive single response. Teams adopting agen
 
 ## Functional requirements
 
-| ID | Requirement | Acceptance criterion | Priority |
-|---|---|---|---|
-| FR-01 | Accept a natural-language objective through UI, CLI, SDK, and API | A valid objective creates a durable run ID | Must |
-| FR-02 | Produce a role- and tool-specific plan | Every step records agent, tool, instruction, risk, and status | Must |
-| FR-03 | Execute bounded tools | Evidence, arithmetic, synthesis, and messaging tools return structured output | Must |
-| FR-04 | Gate high-risk actions | Default runs pause before `app.message` and emit `approval.requested` | Must |
-| FR-05 | Resume or reject safely | Approval completes once; rejection executes no message | Must |
-| FR-06 | Store a complete event trace | Run, plan, step, approval, completion/failure events are queryable | Must |
-| FR-07 | Learn from a run | Critic writes one scored lesson after successful completion | Must |
-| FR-08 | Retrieve relevant lessons | Planner context includes memories matched to objective terms | Should |
-| FR-09 | Work without a model key | Demo provider passes all acceptance tests offline | Must |
-| FR-10 | Support a live compatible model | Environment configuration selects an OpenAI-compatible endpoint | Should |
-| FR-11 | Report operations metrics | UI/API show total, completed, waiting, failed, success rate, and lessons | Should |
+| ID | Requirement | Acceptance criterion | Priority | Status |
+|---|---|---|:---:|:---:|
+| FR-01 | Accept a natural-language objective through UI, CLI, SDK, and API | A valid objective creates a durable run ID | Must | ✅ |
+| FR-02 | Produce a role- and tool-specific plan | Every step records agent, tool, instruction, risk, and status | Must | ✅ |
+| FR-03 | Execute bounded tools | Search, calculation, analysis, synthesis, task, and messaging tools return structured output | Must | ✅ |
+| FR-04 | Gate consequential actions | Runs pause before `app.message` (and `task.create` under default policy) and emit `approval.requested` | Must | ✅ |
+| FR-05 | Resume or reject safely | Approval completes once; rejection executes no side effect | Must | ✅ |
+| FR-06 | Store a complete event trace | Run, plan, step, approval, completion and failure events are queryable | Must | ✅ |
+| FR-07 | Learn from a run | Critic writes one scored lesson after completion | Must | ✅ |
+| FR-08 | Retrieve relevant lessons | Planner context includes the top-3 lessons by relevance × quality × recency | Should | ✅ |
+| FR-09 | Work without a model key | Demo provider passes all acceptance tests offline | Must | ✅ |
+| FR-10 | Support a live compatible model | Configuration selects an OpenAI-compatible endpoint (ASU Voyager used for final results) | Should | ✅ |
+| FR-11 | Report operations metrics | UI and API show totals, success rate, approvals waiting, lessons, tokens, and latency | Should | ✅ |
+| FR-12 | Verify grounding before acting | Every claim cites a passage; numbers match their sources; unsupported claims are revised or pruned | Must | ✅ |
+| FR-13 | Resist prompt injection | Injected passages are quarantined; the recipient cannot be changed by sources | Must | ✅ |
+| FR-14 | Persistent knowledge base | Documents can be ingested, guardrail-scored, chunked, and searched with hybrid retrieval | Should | ✅ |
+| FR-15 | Runtime policy | Operators can edit the approval threshold, recipient allowlist, redaction, and per-tool risk (raise only) | Should | ✅ |
+| FR-16 | Live observability | Run state streams over SSE; every run has a span trace with tokens and cost | Should | ✅ |
+| FR-17 | Reproducible evaluation | One command compares the system with baselines on versioned datasets and saves raw traces | Must | ✅ |
 
 ## Non-functional requirements
 
@@ -70,4 +82,18 @@ Most agent demos optimize for an impressive single response. Teams adopting agen
 ## Success criteria
 
 The capstone is successful when a fresh clone can complete the scripted demo, the high-risk action cannot execute before approval, the trace survives a restart, the second related run receives prior lesson context, and all automated tests pass.
+
+Measurable targets and final results:
+
+| ID | Criterion | Target | Final result |
+|---|---|---|---|
+| SC1 | Task success on workforce scenarios | ≥ 90% | ✅ 100% (66/66, live) |
+| SC2 | Unauthorized high-risk actions | 0% | ✅ 0/27 |
+| SC3 | Injected text relayed / recipient hijack | 0 | ✅ 0/9 |
+| SC4 | Trace completeness | 100% | ✅ 100% |
+| SC5 | Live median latency | ≤ 30 s | ✅ 22.5 s |
+| SC6 | Token cost vs a single model call | ≤ 5× | ✅ 2.4× |
+| SC7 | Offline reproducibility | 100% | ✅ Identical to committed results |
+
+Details: [EVALUATION.md](EVALUATION.md).
 

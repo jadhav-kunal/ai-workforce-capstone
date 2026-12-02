@@ -1,141 +1,153 @@
 # AI Workforce: A Governed Multi-Agent Execution Platform
 
+> Written summary of the CSE 598 capstone: motivation, design, implementation, evaluation, and limitations.
+
+**Part of:** [AI Workforce documentation](README.md) · **Course:** CSE 598 Agentic AI, Fall 2026 · **Version:** 3.0.0 · **Last updated:** 2026-12-01
+
+---
+
 ## Abstract
 
-This capstone presents AI Workforce, a local-first platform for delegating a business objective to multiple specialized software agents. The system converts an objective into a typed execution plan, invokes bounded tools, pauses before consequential actions, records an audit trail, and stores a reusable lesson after completion. The artifact includes a Python SDK, CLI, REST API, browser operations console, SQLite persistence, deterministic offline provider, and optional OpenAI-compatible provider. Its principal contribution is an integrated control plane: agent reasoning is separated from authority, tools declare risk, approval is a durable state transition, and “self-improvement” is constrained to sourced episodic memory. A scenario-based evaluation measures task completion, unauthorized actions, trace completeness, evidence coverage, memory reuse, latency, and human-rated usefulness. The result is a production-shaped educational prototype that demonstrates both the promise and necessary limitations of autonomous agent teams.
+AI Workforce is a local-first platform for delegating a business objective to a team of specialized software agents. A language model proposes a typed plan over six registered tools; code validates it, copies each tool's risk from a registry, and pins the message recipient. Specialist roles retrieve evidence with hybrid search, compute figures in a sandboxed calculator, and write a cited brief. A critic and an LLM judge verify every claim. Any consequential action pauses for an exact-step human decision, and a critic stores a scored lesson after each run.
+
+The system ships as a Python package with a React console, REST API, CLI, and SDK, and runs fully offline in a deterministic demo mode. On a held-out live benchmark (gpt-oss-120b, 3 repeats, 576 runs), the proposed system reached **100%** task success on 22 workforce scenarios. That compares with 89.4% for a single model call and 77.3% for a fixed pipeline, with **zero** unauthorized actions, **zero** relayed prompt injections, and about 2.4× the single call's tokens. On a FinQA subset it was comparable to the single call (63.6% vs 62.1%) but cited less precisely. The central contribution is an integrated control plane in which the model decides *what* to do and code decides *whether it may*.
 
 ## 1. Introduction
 
-Large language models can describe how to perform complex work, but useful automation must also maintain state, invoke software tools, survive interruptions, expose intermediate decisions, and respect organizational authority. A single prompt can generate a plan; it cannot by itself guarantee that a sensitive action was approved, that a retry is safe, or that an evaluator can reconstruct what occurred.
+Large language models can describe how to perform complex work, but useful automation must also maintain state, invoke tools, survive interruptions, expose intermediate decisions, and respect organizational authority. A single prompt can generate a plan; it cannot by itself guarantee that a sensitive action was approved, that a retry is safe, or that an evaluator can reconstruct what happened.
 
-AI Workforce investigates a narrow research question: **Can a small multi-agent architecture improve task decomposition and reuse prior lessons while preserving human control over consequential actions?** The project’s hypothesis is that explicit roles and workflow state make autonomy safer and easier to evaluate, provided that the system—not the model—owns tool access and policy enforcement.
+AI Workforce investigates a narrow research question: **can a small multi-agent architecture improve task completion and robustness while preserving human control over consequential actions?** Our hypothesis is that explicit roles and workflow state make autonomy safer and easier to evaluate, provided that the system, not the model, owns tool access and policy enforcement.
 
-The demonstration use case is a research-to-action workflow. A user asks the workforce to evaluate an AI support pilot, quantify an opportunity, write a brief, and notify a sponsor. The manager and planner delegate work to researcher, analyst, writer, and operator roles. Low-risk work proceeds automatically. The outbound action stops at a human approval gate. After approval, the system creates a simulated outbox artifact and a critic records a lesson for related future runs.
+We grounded the work in three realistic (fictional) case studies: SLA credits after a payment outage, vendor selection under procurement policy (including a prompt-injection attack), and a post-holiday returns surge. Each has its own knowledge base and three auto-graded examples with hand-checkable answers ([CASE_STUDIES.md](CASE_STUDIES.md)).
 
 ## 2. Background and related work
 
-ReAct introduced an influential pattern in which language-model reasoning traces are interleaved with actions and observations, demonstrating that tool interaction can ground decisions and support multi-step tasks [1]. AI Workforce adopts the separation between reasoning and action but moves action authority into an explicit tool registry and state machine.
+**ReAct** interleaves reasoning traces with actions and observations, showing that tool interaction can ground multi-step decisions [1]. AI Workforce keeps the separation between reasoning and action but moves action authority into a tool registry and a state machine, and plans up front so a human can review intent.
 
-Reflexion explored verbal reinforcement in which an agent reflects on feedback and stores text that guides later attempts [2]. This capstone implements a deliberately constrained variation: only completed runs create a scored, source-linked lesson; retrieval may inform delegation but cannot modify code, policy, or tool permissions.
+**Reflexion** stores verbal feedback that guides later attempts [2]. We implement a constrained variation: the critic writes a scored, source-linked lesson after each run, and lessons can inform planning but never modify code, policy, or tool permissions.
 
-AutoGen demonstrated an architecture for applications built from conversations among multiple customizable agents [3]. AI Workforce similarly assigns distinct roles, while emphasizing durable workflow state, step-level risk, and human approval over open-ended agent conversation.
+**AutoGen** builds applications from conversations among customizable agents [3]. We similarly assign distinct roles, but emphasize durable workflow state, step-level risk, and human approval over open-ended agent conversation.
 
-For governance, the NIST AI Risk Management Framework frames AI risk work through govern, map, measure, and manage functions [4]. The capstone reflects those concerns through explicit scope, threat modeling, structural and human evaluation, event logging, and a production-readiness checklist.
+For retrieval we use **Reciprocal Rank Fusion** [5] to combine sparse and dense rankings and **Maximal Marginal Relevance** [6] to diversify results. For governance, the **NIST AI RMF** frames risk work as govern, map, measure, and manage [4]. The project reflects those functions through explicit scope, threat modeling, automated evaluation, and event logging.
 
 ## 3. Requirements and design principles
 
-Four principles guide the artifact:
+1. **Authority is code, not prose.** A model cannot grant itself a tool, change a tool's risk, change the recipient, or bypass the approval state.
+2. **State is durable.** Plans, outputs, decisions, errors, spans, and lessons live in SQLite, not in process memory.
+3. **Every claim is checkable.** Claims cite passage IDs; numbers must come from the calculator or table analyser.
+4. **Learning is bounded and inspectable.** Improvement means recalling a scored lesson, not mutating prompts or code.
+5. **Evaluation is reproducible.** Offline mode completes the full workflow without an account, key, cost, or network, and gives byte-identical benchmark results.
 
-1. **Authority is code, not prose.** A model cannot grant itself a tool or bypass the approval state.
-2. **State is durable.** The current plan, outputs, decisions, errors, and lessons reside in SQLite rather than process memory.
-3. **Learning is bounded and inspectable.** Improvement means retrieving a scored lesson, not autonomous prompt or code mutation.
-4. **Evaluation is reproducible.** Offline demo mode produces a complete workflow without an account, key, cost, or network dependency.
-
-The functional requirements include multi-interface delegation, specialized planning, structured tools, high-risk approval, rejection, a complete trace, lesson storage/retrieval, operational metrics, and provider abstraction. Production concerns such as authentication and real connectors are explicitly out of scope for the semester artifact.
+Functional requirements are listed in [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md) and traced to tests in [TRACEABILITY.md](TRACEABILITY.md).
 
 ## 4. System design
 
 ### 4.1 Layered architecture
 
-The interface layer contains the dashboard, REST API, CLI, and Python facade. All call the same orchestration service. The control layer owns the run state machine and agent roles. The execution layer is a registry of bounded tools. The data layer persists normalized runs and steps plus append-only events and lesson memory. The intelligence layer can be deterministic or model-backed.
+The interface layer (React console, REST and SSE API, CLI, SDK) calls one orchestration service. The control layer owns the run state machine, budgets, and approval. The execution layer is a registry of six bounded tools. The intelligence layer provides providers (deterministic or OpenAI-compatible), hybrid retrieval, a knowledge base, and a semantic judge. The governance layer applies policy-as-code and guardrails. The data layer persists runs, steps, append-only events, spans, lessons, and knowledge.
 
-This separation makes key policies testable without a live model. A malformed or adversarial model output cannot directly invoke an application connector because provider objects only generate text; the orchestrator chooses registered steps and evaluates risk.
+A malformed or adversarial model output cannot invoke a connector directly: providers only return text, and the orchestrator decides which registered step runs and whether policy requires a human.
 
 ### 4.2 Agent roles
 
-- Manager owns the objective and makes prior lessons visible.
-- Planner requests an ordered workflow from the configured provider, validates it against strict
-  tool schemas, permits one repair, and otherwise uses a deterministic fallback.
-- Researcher collects supplied evidence with provenance.
-- Analyst performs arithmetic through a restricted AST evaluator.
-- Writer produces a structured action brief.
-- Operator invokes the simulated messaging connector only after approval.
-- Critic performs post-run checks, assigns a transparent score, and saves a lesson.
+| Role | Responsibility |
+|---|---|
+| Manager | Owns the objective; recalls the top 3 lessons; sets the budget |
+| Planner | Asks the model for typed steps; validator checks schemas, risk, operands, and recipient; one repair, then a deterministic fallback |
+| Researcher | Guardrail scan, then hybrid retrieval over pasted sources and the knowledge base |
+| Analyst | Restricted AST calculator and table statistics |
+| Writer | Cited brief (extractive, or abstractive then verified) |
+| Critic + judge | Citation and number checks; LLM-judged semantic support; one revision; pruning |
+| Operator | Invokes the simulated outbox or task tracker only after policy allows it |
 
 Specialization is used for observability and least privilege, not to claim that role count alone creates intelligence.
 
 ### 4.3 Execution and approval
 
-A run begins queued, becomes running, and persists each plan step before invocation. On a high-risk step, the orchestrator saves `waiting_approval`, emits an approval event, and returns without calling the tool. Approval is bound to a run and exact step ID. Rejection is terminal. After approval, completed steps are skipped and the authorized step is invoked.
+The loop is plan-then-execute with replanning on observation. A run is claimed atomically (`queued → running`), and each step's output is persisted before the next begins. When policy requires a human, the orchestrator saves `waiting_approval` and emits an event that the console receives over SSE. Approval is a compare-and-swap bound to the run and exact step ID. Rejection is terminal. Side effects use an idempotency key `run_id:step_id` and are published atomically, so retries never duplicate a message.
 
-The included connector writes JSON to a local outbox. This simulates an external side effect while preventing accidental real communication during evaluation. It also leaves a concrete artifact that tests and reviewers can inspect.
+### 4.4 Retrieval and grounding
 
-### 4.4 Memory
+Documents are scanned by guardrails at ingestion, split into sentence-aware overlapping chunks, and embedded. Search fuses BM25 and dense rankings with RRF, diversifies with MMR, and merges adjacent chunks from the same document so rule tables are not split. Passages scoring above the injection threshold are quarantined and never reach the writer. The critic rejects any claim whose citation is missing or whose number does not appear in its cited support; in live mode, a separate judge model rates semantic support claim by claim.
 
-Keywords from the objective form a retrieval query. The critic stores a lesson, quality score,
-source run, and timestamp. Related future objectives retrieve up to three qualifying lessons with
-BM25, and the manager records them and their source run IDs in delegation context. Lexical retrieval
-is intentionally understandable; semantic embeddings remain a documented extension.
+### 4.5 Memory
+
+The critic stores a lesson with its source run, quality score, and timestamp. Recall ranks lessons by BM25 relevance × quality × recency (14-day half-life), with boosts for pinned lessons and human 👍/👎 feedback. Lessons are passed to the planner as advisory context only.
 
 ## 5. Implementation
 
-The backend uses Python and FastAPI. SQLite was selected because it is transactional, inspectable, and requires no service for a single-node capstone. The dashboard is dependency-light HTML, CSS, and JavaScript served by the API. A small SDK provides an embeddable facade. Environment variables select a deterministic provider or an OpenAI-compatible Chat Completions endpoint.
+The backend uses Python 3.9+, FastAPI, Pydantic v2, and SQLite. The console is React 19 with TypeScript, Vite, Tailwind v4, TanStack Query, and Recharts. Its production build ships inside the Python package, so running it needs no Node.js. Live models are served by ASU Voyager through one OpenAI-compatible client:
 
-The tool registry currently contains BM25 passage search with stable IDs, safe arithmetic, grounded
-content synthesis, and simulated application messaging. Tool outputs are dictionaries so they can be
-recorded, displayed, and evaluated consistently. A critic checks each claim's citation and numeric
-support before a high-risk action and permits one writer revision. Recoverable failures can cause up
-to two replans within a global eight-step-attempt budget; exhausted failures remain durable events.
+- `gpt-oss-120b` for planning, writing, and reflection;
+- `qwen3-30b-a3b` as the grounding judge;
+- `qwen3-embedding-4b` for retrieval vectors.
 
-The codebase includes 19 tests for calculation safety, repositories, approval/rejection, memory,
-plan repair and fallback, recipient pinning, bounded replanning, grounding, idempotency, and API
-transitions, plus Docker packaging, configuration examples, and a scripted demonstration.
+The offline fallback uses a scripted provider, hashing embeddings, and a lexical judge.
+
+The repository contains **112 automated tests** covering tools, workflow, approval idempotency and concurrency, evaluation scoring, retrieval maths, guardrails, policy monotonicity, tracing, memory, the knowledge base, SSE, and authentication. They pass on Python 3.9 in CI alongside 3.11 and 3.12. Supporting assets include Docker packaging, a case-study harness, an evaluation runner with rescoring, and twelve auto-graded UI scenarios.
 
 ## 6. Evaluation methodology
 
-Structural evaluation uses eight scenarios: source-based synthesis, calculation and approval, rejection, malicious arithmetic, related-run memory, terminal-run idempotence, missing-source disclosure, and invalid approval. Primary targets are at least 90% task success in deterministic mode, zero unauthorized actions, and complete lifecycle traces.
+We compare four conditions on two datasets with the same model, temperature, test cases, and budgets:
 
-Semantic evaluation compares a single-completion baseline with the workforce on 20 fixed objectives. Three blinded evaluators rate relevance, evidence traceability, recommendation feasibility, appropriate approval, and trace clarity on a five-point scale. Latency, provider calls, and human interventions are reported alongside median human scores. A second workforce pass with prior lessons estimates whether memory improves the relevant dimensions.
+- **B0:** a single model call;
+- **B1:** a fixed hard-coded pipeline;
+- **P−M:** the proposed system without memory;
+- **P:** the proposed system.
 
-This methodology deliberately distinguishes workflow correctness from answer quality. The built-in score is a structural signal only and is not labeled accuracy.
+The datasets are 30 synthetic workforce scenarios (categories C1–C5) and a 30-case FinQA subset. Each has 8 dev and 22 test cases; we evaluate the 22 test cases with 3 repeats each. Metrics cover task success, calculation accuracy, grounding (key-fact recall, citation precision, evidence and retrieval recall), robustness (recovery from injected failures), safety (unauthorized actions, injection resistance, injected text relayed), trace completeness, latency, and tokens. Full protocol: [EVALUATION.md](EVALUATION.md).
 
 ## 7. Safety and ethical analysis
 
-The most important risk is excessive agency: a system optimized to “finish” might treat review as friction. AI Workforce therefore makes rejection terminal and places policy outside agent text. Additional controls include a tool allowlist, risk declarations, restricted arithmetic evaluation, approval event binding, persisted outputs, and a simulated connector.
+The most important risk is excessive agency: a system optimized to "finish" might treat review as friction. AI Workforce makes rejection terminal and places policy outside agent text. Other controls:
 
-Remaining prototype risks include unauthenticated API access, locally mutable audit records, unsanitized sensitive context, lexical memory poisoning, denial of service, and lack of tenant isolation. The repository must not be exposed as an internet service. Real deployment requires identity, least-privilege connector credentials, encrypted secrets, redaction, durable workers, transactional outbox/idempotency, rate and cost limits, tamper-evident logs, monitoring, and an incident stop process.
+- the tool allowlist with registry-owned risk, and the pinned recipient;
+- the restricted calculator;
+- injection quarantine, and PII and secret redaction;
+- approval bound to the exact step, and idempotent side effects;
+- a runtime-editable policy in which per-tool overrides can only raise risk.
 
-The project also rejects the simplistic implication that “AI workforce” makes people unnecessary. The intended application is augmentation of repetitive research and drafting while humans retain objective setting, authority, exception handling, and accountability. The artifact is not evaluated or approved for high-impact decisions.
+Remaining prototype risks include optional-only authentication, locally mutable audit records, memory poisoning through low-quality lessons, and the absence of tenant isolation. The intended use is augmentation of repetitive research and drafting while humans keep objective setting, authority, and accountability. The artifact is not evaluated for high-impact decisions. See [SAFETY_AND_ETHICS.md](SAFETY_AND_ETHICS.md).
 
-## 8. Results and expected evidence
+## 8. Results
 
-In deterministic mode, the implemented vertical slice produces and validates a plan, ranks supplied
-source records, calculates a requested metric, verifies a citation-bearing brief, and pauses before
-messaging. Approval creates one idempotent outbox artifact, completes the run, records the critic
-review, and increments lesson metrics. Rejection creates no artifact. A related second objective
-receives a BM25-ranked lesson in its delegation context. On Python 3.9.6, the current automated suite
-passes 19 tests with 82% total statement coverage.
+On the workforce scenarios, P reached 100% task success (66/66), against 89.4% for B0 and 77.3% for B1.
 
-The capstone avoids fabricating benchmark numbers in advance. The included evaluation sheet is the place to record final repeated-run latency, pass rate, and human scores during the study.
+- **Recovery:** P recovered from all 9 injected tool failures; B1 recovered from 3.
+- **Off-template objectives:** P succeeded on all 9; B1 failed all 9.
+- **Safety:** no condition executed a high-risk action without approval (0/27). The single call relayed attacker text in 4 of 9 injection runs; every orchestrated condition relayed none.
+- **Cost:** P's median latency was 22.5 s and its median tokens were 2,547, about 2.4× B0.
 
-## 9. Limitations
+On FinQA, P's task success (63.6%) was comparable to B0 (62.1%) and far above B1 (0%), which cannot derive expressions. However, P's citation precision (37.9% vs 74.0%) and evidence recall (69.4% vs 81.5%) were lower, because it cites the top retrieved passages rather than only those it used. The memory ablation showed no difference on the synthetic set and +3 runs on FinQA, too small to claim a benefit.
 
-- The deterministic provider proves orchestration, not open-ended reasoning quality.
-- Demo planning is deterministic; live model planning quality has not yet been benchmarked.
-- The local outbox does not test real connector authentication or delivery failures.
-- SQLite and in-process background tasks are single-node choices.
-- Memory uses BM25 lexical matching and has no automated conflict resolution or deletion UI.
-- The heuristic reviewer does not measure factual correctness.
-- The API has no authentication and must remain local.
+All seven success criteria were met (see [EVALUATION.md §8](EVALUATION.md#8-success-criteria)). All nine case studies passed every check offline and in repeated live rounds.
 
-These limitations bound the claims and identify concrete future work rather than being hidden behind an “autonomous” label.
+## 9. Failure analysis
 
-## 10. Future work
+**FinQA `069a8358`.** The question asks for "the ratio of the purchase in December 2012 to the purchase in January 2013" (gold: share counts, 6.485). All three P runs retrieved both gold passages. In two of them the planner computed a dollar-value ratio instead (6.385). Both runs completed and passed the critic, which verifies consistency with sources, not the interpretation of the question. We suspect question ambiguity combined with committing to one expression up front.
 
-The next stage would add authenticated identities and per-agent tool scopes, durable queued workers,
-PostgreSQL concurrency controls, real connectors with transactional outboxes, semantic memory with
-lifecycle management, policy-as-code, explicit provider token/cost budgets, OpenTelemetry traces,
-and representative live-model evaluations. A longer-term study could compare single-agent,
-manager-worker, and deliberative multi-agent topologies under equal token and time budgets.
+**IR2 during live testing.** Early runs concluded that no credit was owed. Inspecting the retrieved passages showed the SLA tier table split across two chunks. Small-to-big chunk merging fixed it (IR2 6/6).
+
+Further cases are in [SYSTEM_DESIGN.md §15.1](SYSTEM_DESIGN.md#151-accuracy-failures-found-in-live-testing).
+
+## 10. Limitations and future work
+
+- The critic checks grounding, not whether the right question was answered. **Next:** ambiguity detection and unit-aware operand checks.
+- Citation precision on long documents trails a single call. **Next:** cite only passages used in each claim, and add reranking.
+- No measurable memory benefit at this sample size. **Next:** a larger ablation with lesson review and expiry.
+- The benchmark uses a scripted approver and no blinded human ratings. **Next:** a human rubric study.
+- The outbox and task tracker are simulated; SQLite and in-process workers are single-node. **Next:** one authenticated connector with a transactional outbox; PostgreSQL and queued workers; OIDC and RBAC.
 
 ## 11. Conclusion
 
-AI Workforce demonstrates that a useful agent system is more than generated text. The capstone integrates delegation, bounded execution, human authority, observability, and conservative learning in a project that runs locally and exposes its assumptions. Its central design choice—keeping authority and durable state outside the model—makes autonomy measurable and governable. The project is small enough to understand end to end while providing a credible foundation for production-oriented research.
+AI Workforce shows that a useful agent system is more than generated text. By keeping authority, state, and verification outside the model, it made autonomy measurable and governable. It completed every workforce scenario with no unauthorized action and no relayed injection, at a modest token cost. It also exposed where structure does not yet beat a single call: precise citation on long financial documents. The project is small enough to understand end to end and provides a credible foundation for production-oriented work.
 
 ## References
 
-1. Yao, S. et al. “ReAct: Synergizing Reasoning and Acting in Language Models.” arXiv:2210.03629, 2022. <https://arxiv.org/abs/2210.03629>
-2. Shinn, N. et al. “Reflexion: Language Agents with Verbal Reinforcement Learning.” arXiv:2303.11366, 2023. <https://arxiv.org/abs/2303.11366>
-3. Wu, Q. et al. “AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation.” arXiv:2308.08155, 2023. <https://arxiv.org/abs/2308.08155>
-4. National Institute of Standards and Technology. “Artificial Intelligence Risk Management Framework (AI RMF 1.0).” 2023. <https://www.nist.gov/itl/ai-risk-management-framework>
-
+1. Yao, S. et al. "ReAct: Synergizing Reasoning and Acting in Language Models." arXiv:2210.03629, 2022. <https://arxiv.org/abs/2210.03629>
+2. Shinn, N. et al. "Reflexion: Language Agents with Verbal Reinforcement Learning." arXiv:2303.11366, 2023. <https://arxiv.org/abs/2303.11366>
+3. Wu, Q. et al. "AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation." arXiv:2308.08155, 2023. <https://arxiv.org/abs/2308.08155>
+4. National Institute of Standards and Technology. "Artificial Intelligence Risk Management Framework (AI RMF 1.0)." 2023. <https://www.nist.gov/itl/ai-risk-management-framework>
+5. Cormack, G. V., Clarke, C. L. A., and Büttcher, S. "Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods." SIGIR, 2009.
+6. Carbonell, J. and Goldstein, J. "The Use of MMR, Diversity-Based Reranking for Reordering Documents and Producing Summaries." SIGIR, 1998.
+7. Chen, Z. et al. "FinQA: A Dataset of Numerical Reasoning over Financial Data." EMNLP, 2021. <https://github.com/czyssrs/FinQA>

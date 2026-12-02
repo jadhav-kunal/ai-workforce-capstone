@@ -1,5 +1,11 @@
 # Capstone Project Plan
 
+> Objective, schedule, work breakdown, ownership, and risks for the AI Workforce capstone, with the final status of each milestone.
+
+**Part of:** [AI Workforce documentation](README.md) · **Status:** ✅ Complete (v3.0.0) · **Last updated:** 2026-12-01
+
+---
+
 ## Objective
 
 Design, implement, and evaluate a production-shaped AI workforce prototype that safely completes a multi-step research-to-action workflow and demonstrates observable learning across runs.
@@ -10,12 +16,16 @@ Can a small multi-agent architecture improve task decomposition and reuse prior 
 
 ## Deliverables
 
-1. Runnable Python package, CLI, REST API, and operations dashboard.
-2. Specialized agent workflow and bounded tool registry.
-3. SQLite trace, approval state machine, and lesson memory.
-4. Offline deterministic provider and optional live model provider.
-5. Automated unit/integration tests and evaluation protocol.
-6. Capstone report, product requirements, architecture, safety analysis, API guide, and demonstration script.
+| # | Deliverable | Status |
+|---|---|:---:|
+| 1 | Runnable Python package, CLI, REST API, and React operations console | ✅ |
+| 2 | Specialized agent workflow and bounded six-tool registry | ✅ |
+| 3 | SQLite trace, approval state machine, and lesson memory | ✅ |
+| 4 | Offline deterministic provider and live OpenAI-compatible provider (ASU Voyager) | ✅ |
+| 5 | Hybrid RAG knowledge base, guardrails, and policy-as-code | ✅ |
+| 6 | 112 automated tests, evaluation runner, and two versioned datasets | ✅ |
+| 7 | Three real-world case studies with auto-graded examples | ✅ |
+| 8 | Report, requirements, architecture, system design, safety analysis, API guide, demo guide | ✅ |
 
 ## Eight-week schedule
 
@@ -43,25 +53,31 @@ Can a small multi-agent architecture improve task decomposition and reuse prior 
 
 ## Milestones and gates
 
-| Milestone | Gate |
-|---|---|
-| M1 — Design approved | PRD and architecture trace to acceptance criteria |
-| M2 — Vertical slice | Objective reaches a completed no-message run |
-| M3 — Governed action | Message cannot execute before approval; rejection is safe |
-| M4 — Learning evidence | Related second run retrieves first-run lesson |
-| M5 — Candidate release | Clean setup, tests pass, scripted demo completes |
+| Milestone | Gate | Status | Evidence |
+|---|---|:---:|---|
+| M1: Design approved | PRD and architecture trace to acceptance criteria | ✅ | [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md), [TRACEABILITY.md](TRACEABILITY.md) |
+| M2: Vertical slice | Objective reaches a completed no-message run | ✅ | v1.0 baseline, commit `eb7677c` |
+| M3: Governed action | Message cannot execute before approval; rejection is safe | ✅ | `tests/test_workflow.py`, `tests/test_api_idempotency.py` |
+| M4: Learning evidence | Related second run retrieves first-run lesson | ✅ | Memory tests; P condition recalls 2.9 lessons per run |
+| M5: Evaluation | Proposed system vs two baselines on two datasets | ✅ | [EVALUATION.md](EVALUATION.md), `artifacts/evaluation/final-live-gpt-oss-120b/` |
+| M6: Final release | Clean setup, 112 tests pass, case studies and demo complete | ✅ | [README](../README.md), [DEMO_GUIDE.md](DEMO_GUIDE.md) |
 
-## RACI
+## Team ownership (RACI)
 
-For a solo capstone, the student owns Responsible and Accountable roles; faculty/evaluator acts as Consulted and Informed.
+R = Responsible · A = Accountable · C = Consulted · I = Informed. Detailed, linked contributions are in the [README team table](../README.md#10-team-and-contributions).
 
-| Workstream | Student | Faculty/evaluator | Test users |
-|---|---|---|---|
-| Scope and requirements | R/A | C | C |
-| Architecture and implementation | R/A | I | I |
-| Safety policy | R | C/A | C |
-| Evaluation | R | A | C |
-| Final demonstration | R/A | I | I |
+| Workstream | Kunal Jadhav | Manas Arun Tole | Shreya Kale | Asmi Pulgam | Pratik R Chaudhari | Faculty / TA |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Scope, requirements, stakeholder review | R/A | C | C | C | C | C |
+| v1 baseline (orchestration, tools, persistence) | R/A | C | I | I | I | I |
+| v3 platform (console, RAG, guardrails, policy, telemetry) | C | R/A | C | C | C | I |
+| Case studies and live verification | C | R/A | C | I | I | I |
+| Evaluation framework and datasets | C | C | R/A | I | I | C |
+| Approval concurrency and idempotency | I | C | R/A | I | I | I |
+| Bounded replanning | I | C | C | R/A | I | I |
+| Dashboard UX, accessibility, responsive layout | I | C | R | R/A | R | I |
+| Final benchmark runs | I | R/A | C | I | I | I |
+| Final README and documentation | C | R | R/A | C | C | I |
 
 ## Risk register
 

@@ -4,7 +4,8 @@
 
 | | |
 |---|---|
-| **Version** | 3.0.0 (branch `feature/v3-platform`, built on `final/poster-build`) |
+| **Version** | 3.0.0 · final branch `main` @ `f1482b1` (merged from `feature/v3-platform` via PRs #21–#23) |
+| **Part of** | [AI Workforce documentation](README.md) · Last updated 2026-12-01 |
 | **Audience** | Team members, course reviewers, and engineers extending or operating the system |
 | **Stack** | Python 3.9+ · FastAPI · Pydantic v2 · SQLite · rank-bm25 + NumPy · React 19 · TypeScript · Vite · Tailwind v4 · TanStack Query · Recharts |
 | **Live models** | ASU Voyager: `gpt-oss-120b` (planner, writer, reflection) · `qwen3-30b-a3b` (grounding judge) · `qwen3-embedding-4b` (retrieval vectors) |

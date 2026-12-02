@@ -1,6 +1,19 @@
-# Dashboard accessibility
+# Dashboard Accessibility
 
-The operations console (`src/ai_workforce/static/`) targets WCAG 2.2 AA.
+> Accessibility features, known gaps, and how to verify them with browser tooling.
+
+**Part of:** [AI Workforce documentation](README.md) · **Target:** WCAG 2.2 AA · **Last updated:** 2026-12-01
+
+---
+
+## Scope
+
+| Console | Location | Covered here |
+|---|---|---|
+| **Classic v2 dashboard** (served at `/classic`) | `src/ai_workforce/static/` | Yes. The audit below was done on this console (Issues [#8](https://github.com/jadhav-kunal/ai-workforce-capstone/issues/8) and [#9](https://github.com/jadhav-kunal/ai-workforce-capstone/issues/9)) |
+| **v3 React console** (served at `/`) | `web/src/` | Uses native buttons, inputs, and links, `role="tab"` tab lists, text status labels alongside colour, light and dark themes, a responsive layout down to phone width, and a ⌘K command palette. Run the same checks below to audit it |
+
+The rest of this document describes the classic dashboard.
 
 ## What is implemented
 
