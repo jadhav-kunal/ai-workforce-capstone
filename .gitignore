@@ -15,3 +15,6 @@ data/outbox/
 artifacts/evidence/*.db
 artifacts/evidence/outbox/
 .DS_Store
+data/tasks/
+web/node_modules/
+web/dist/

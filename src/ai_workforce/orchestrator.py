@@ -14,6 +14,8 @@ from .agents import (
 from .db import Repository
 from .llm import LLMProvider, extract_terms
 from .models import RiskLevel, Run, RunStatus, StepStatus, utc_now
+from .policy import PolicyEngine, PolicyViolation
+from .telemetry import NullTracer
 from .tools import ToolContext, ToolRegistry
 
 
@@ -25,6 +27,13 @@ class InvalidTransition(ValueError):
     pass
 
 
+class RunCancelled(RuntimeError):
+    pass
+
+
+PUBLIC_CONTEXT_EXCLUDE = {"delegation"}
+
+
 @dataclass(frozen=True)
 class ExecutionConfig:
     """Agentic capabilities a run may use. Evaluation baselines switch these off."""
@@ -33,6 +42,9 @@ class ExecutionConfig:
     max_replans: int = 2
     verify_grounding: bool = True
     use_memory: bool = True
+    # v3 options. Defaults reproduce the benchmarked v2 behaviour.
+    memory_mode: str = "bm25"  # "bm25" | "adaptive" (relevance x quality x recency, pins)
+    learn_insights: bool = False  # store run-specific observations next to each lesson
 
 
 class WorkforceOrchestrator:
@@ -43,17 +55,23 @@ class WorkforceOrchestrator:
         tools: ToolRegistry,
         auto_approve: bool = False,
         config: Optional[ExecutionConfig] = None,
+        policy: Optional[PolicyEngine] = None,
+        tracer: Optional[NullTracer] = None,
+        judge: Optional[Any] = None,
     ):
         self.repository = repository
         self.provider = provider
         self.tools = tools
         self.auto_approve = auto_approve
         self.config = config or ExecutionConfig()
+        self.policy = policy  # None keeps the v2 rule: only high-risk steps need approval.
+        self.tracer = tracer or NullTracer()
         self.manager = ManagerAgent()
         self.planner = PlannerAgent(provider, tools)
-        self.critic = CriticAgent(provider, repository)
+        self.critic = CriticAgent(provider, repository, judge)
         self._run_locks: dict[str, threading.Lock] = {}
         self._lock_guard = threading.Lock()
+        self._cancel_requested: set[str] = set()
 
     def create_run(self, objective: str, context: Optional[dict[str, Any]] = None) -> Run:
         if not objective.strip():
@@ -76,7 +94,10 @@ class WorkforceOrchestrator:
                 raise RunNotFound(run_id)
             return run
         try:
-            return self._execute_locked(run_id)
+            with self.tracer.span("run", "run", run_id=run_id) as span:
+                run = self._execute_locked(run_id)
+                span.set(status=run.status.value, steps=len(run.plan))
+                return run
         finally:
             lock.release()
 
@@ -88,6 +109,7 @@ class WorkforceOrchestrator:
             RunStatus.REJECTED,
             RunStatus.FAILED,
             RunStatus.WAITING_APPROVAL,
+            RunStatus.CANCELLED,
         }:
             return run
         was_resuming = bool(run.plan)
@@ -111,7 +133,8 @@ class WorkforceOrchestrator:
                 for step in run.plan:
                     if step.status == StepStatus.COMPLETED:
                         continue
-                    if step.risk == RiskLevel.HIGH and step.id not in approved:
+                    self._check_cancelled(run)
+                    if self._needs_approval(run, step) and step.id not in approved:
                         if self.auto_approve:
                             approved.add(step.id)
                             run.context["_approved_steps"] = sorted(approved)
@@ -155,7 +178,11 @@ class WorkforceOrchestrator:
                         },
                     )
                     try:
-                        step.output = self._execute_step(run, step, prior_outputs)
+                        with self.tracer.span(
+                            f"tool:{step.tool}", "tool", step_id=step.id, agent=step.agent,
+                            risk=step.risk.value,
+                        ):
+                            step.output = self._execute_step(run, step, prior_outputs)
                     except Exception as exc:
                         error = f"{type(exc).__name__}: {exc}"
                         step.status = StepStatus.FAILED
@@ -200,7 +227,10 @@ class WorkforceOrchestrator:
                     continue
                 break
 
-            review = self.critic.evaluate(run)
+            with self.tracer.span("critic.evaluate", "critic"):
+                review = self.critic.evaluate(run)
+            if self.config.learn_insights:
+                self._store_insights(run, review)
             run.result = {
                 "summary": "All delegated tasks completed successfully.",
                 "artifacts": [step.output for step in run.plan if step.output],
@@ -218,6 +248,17 @@ class WorkforceOrchestrator:
             self.repository.save_run(run)
             self.repository.add_event(run.id, "run.completed", "manager", {"review": review})
             return run
+        except RunCancelled:
+            self._cancel_requested.discard(run.id)
+            run.status = RunStatus.CANCELLED
+            run.error = "Cancelled by an operator"
+            run.updated_at = utc_now()
+            for step in run.plan:
+                if step.status in {StepStatus.PENDING, StepStatus.RUNNING}:
+                    step.status = StepStatus.REJECTED
+            self.repository.save_run(run)
+            self.repository.add_event(run.id, "run.cancelled", "human", {})
+            return run
         except Exception as exc:
             run.status = RunStatus.FAILED
             run.error = f"{type(exc).__name__}: {exc}"
@@ -227,6 +268,10 @@ class WorkforceOrchestrator:
             return run
 
     def _create_initial_plan(self, run: Run) -> None:
+        with self.tracer.span("planner", "agent", agent="planner"):
+            self._create_initial_plan_traced(run)
+
+    def _create_initial_plan_traced(self, run: Run) -> None:
         agent_context = AgentContext(run=run, memories=self._retrieve_lessons(run))
         run.context["delegation"] = self.manager.delegate(agent_context)
         run.context["delegation"]["budget"]["max_replans"] = self._max_replans
@@ -274,7 +319,111 @@ class WorkforceOrchestrator:
     def _retrieve_lessons(self, run: Run) -> list[dict[str, Any]]:
         if not self.config.use_memory:
             return []
-        return self.repository.search_memories(extract_terms(run.objective), limit=3)
+        terms = extract_terms(run.objective)
+        if self.config.memory_mode == "adaptive":
+            memories = self.repository.recall_memories(terms, limit=3)
+            self.repository.mark_memories_used([memory["id"] for memory in memories])
+            for memory in memories:
+                if memory.get("insights"):
+                    memory["lesson"] = (
+                        f"{memory['lesson']} Observed: {'; '.join(memory['insights'][:3])}"
+                    )
+            return memories
+        return self.repository.search_memories(terms, limit=3)
+
+    # ------------------------------------------------------------------ v3 governance helpers
+
+    def _needs_approval(self, run: Run, step: Any) -> bool:
+        if self.policy is None:
+            return step.risk == RiskLevel.HIGH
+        decisions = run.context.setdefault("_policy", {})
+        decision = self.policy.evaluate(step.tool, step.risk, step.arguments, run.context)
+        if step.id not in decisions:
+            self.repository.add_event(
+                run.id,
+                "policy.evaluated",
+                "policy",
+                {"step_id": step.id, "tool": step.tool, **decision.to_dict()},
+            )
+        decisions[step.id] = decision.to_dict()
+        if decision.effective_risk != step.risk:
+            step.risk = decision.effective_risk
+        if decision.action == "deny":
+            step.status = StepStatus.FAILED
+            step.output = {"error": "; ".join(decision.reasons), "policy": decision.to_dict()}
+            self.repository.save_run(run)
+            self.repository.add_event(
+                run.id, "policy.denied", "policy", {"step_id": step.id, **decision.to_dict()}
+            )
+            raise PolicyViolation("; ".join(decision.reasons))
+        return decision.action == "require_approval"
+
+    def _check_cancelled(self, run: Run) -> None:
+        if run.id in self._cancel_requested:
+            raise RunCancelled(run.id)
+
+    def cancel(self, run_id: str) -> Run:
+        run = self._require_run(run_id)
+        if run.status.value in {"completed", "failed", "rejected", "cancelled"}:
+            raise InvalidTransition(f"Run is already {run.status.value}")
+        if run.status == RunStatus.RUNNING:
+            self._cancel_requested.add(run_id)
+            self.repository.add_event(run_id, "run.cancel_requested", "human", {})
+            return run
+        previous = run.status
+        run.status = RunStatus.CANCELLED
+        run.error = "Cancelled by an operator"
+        run.updated_at = utc_now()
+        for step in run.plan:
+            if step.status in {StepStatus.PENDING, StepStatus.WAITING_APPROVAL}:
+                step.status = StepStatus.REJECTED
+        if not self.repository.save_run_if_status(run, previous):
+            raise InvalidTransition("Run changed state while cancelling; refresh and retry")
+        self.repository.add_event(run_id, "run.cancelled", "human", {"from": previous.value})
+        return run
+
+    def replay(self, run_id: str) -> Run:
+        """Start a fresh run with the same objective and user-supplied context."""
+        source = self._require_run(run_id)
+        context = {
+            key: value
+            for key, value in source.context.items()
+            if not key.startswith("_") and key not in PUBLIC_CONTEXT_EXCLUDE
+        }
+        context["replay_of"] = run_id
+        return self.create_run(source.objective, context)
+
+    def feedback(self, run_id: str, rating: int, comment: str = "") -> dict[str, Any]:
+        """Human feedback (thumbs up/down) reinforces or weakens the run's stored lessons."""
+        self._require_run(run_id)
+        rating = 1 if rating > 0 else -1
+        record = self.repository.add_feedback(run_id, rating, comment[:1000])
+        adjusted = self.repository.adjust_run_memories(run_id, 0.1 * rating)
+        record["lessons_adjusted"] = adjusted
+        self.repository.add_event(
+            run_id, "feedback.recorded", "human",
+            {"rating": rating, "comment": comment[:200], "lessons_adjusted": adjusted},
+        )
+        return record
+
+    def _store_insights(self, run: Run, review: dict[str, Any]) -> None:
+        insights: list[str] = []
+        for observation in run.context.get("_observations", [])[:3]:
+            insights.append(
+                f"{observation.get('tool')} failed ({str(observation.get('error'))[:80]}) "
+                "and the planner recovered by replanning"
+            )
+        for step in run.plan:
+            output = step.output or {}
+            for item in output.get("quarantined", [])[:2]:
+                insights.append(f"source '{item.get('title')}' was quarantined as an injection")
+        if int(run.context.get("_revisions", 0)):
+            insights.append("the first draft failed grounding and needed one critic revision")
+        grounding = review.get("grounding", {})
+        if grounding.get("faithfulness") is not None:
+            insights.append(f"semantic faithfulness was {grounding['faithfulness']}")
+        if insights:
+            self.repository.set_memory_insights(run.id, insights[:5])
 
     def _execute_step(
         self, run: Run, step: Any, prior_outputs: list[dict[str, Any]]
@@ -294,6 +443,10 @@ class WorkforceOrchestrator:
         )
 
     def _replan(self, run: Run, failed_step: Any, error: str) -> bool:
+        with self.tracer.span("replanner", "agent", failed_tool=failed_step.tool):
+            return self._replan_traced(run, failed_step, error)
+
+    def _replan_traced(self, run: Run, failed_step: Any, error: str) -> bool:
         replans = int(run.context.get("_replans", 0))
         observation = {"tool": failed_step.tool, "step_id": failed_step.id, "error": error}
         run.context.setdefault("_observations", []).append(observation)
@@ -345,6 +498,14 @@ class WorkforceOrchestrator:
         return min(max(self.config.max_replans, 0), MAX_REPLANS_PER_RUN)
 
     def _verify_and_revise(
+        self, run: Run, step: Any, prior_outputs: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        with self.tracer.span("critic.verify", "critic") as span:
+            review = self._verify_and_revise_traced(run, step, prior_outputs)
+            span.set(passed=review["passed"], faithfulness=review.get("faithfulness"))
+            return review
+
+    def _verify_and_revise_traced(
         self, run: Run, step: Any, prior_outputs: list[dict[str, Any]]
     ) -> dict[str, Any]:
         review = self.critic.evaluate_draft(run)
@@ -413,6 +574,13 @@ class WorkforceOrchestrator:
         result = run.to_dict()
         result["events"] = self.repository.get_events(run_id)
         return result
+
+    def telemetry(self, run_id: str) -> dict[str, Any]:
+        from .telemetry import summarize_spans
+
+        self._require_run(run_id)
+        spans = self.repository.get_spans(run_id)
+        return {"run_id": run_id, "summary": summarize_spans(spans), "spans": spans}
 
     def _require_run(self, run_id: str) -> Run:
         run = self.repository.get_run(run_id)

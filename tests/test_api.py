@@ -51,7 +51,8 @@ def test_dashboard_exposes_evidence_and_calculation_inputs(tmp_path: Path, monke
     get_orchestrator.cache_clear()
     client = TestClient(create_app())
 
-    dashboard = client.get("/")
+    # The v2 dashboard moved to /classic when the React console took over "/".
+    dashboard = client.get("/classic")
 
     assert dashboard.status_code == 200
     assert 'id="sources"' in dashboard.text
