@@ -4,12 +4,34 @@
 
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)](https://fastapi.tiangolo.com/)
-[![Tests](https://img.shields.io/badge/tests-65%20passing-2E7D32)](#testing-and-verification)
+[![Tests](https://img.shields.io/badge/tests-95%20passing-2E7D32)](#testing-and-verification)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 AI Workforce is an individual CSE 598 capstone project and runnable baseline. It demonstrates that useful agent automation needs more than prompt chaining: it needs explicit delegation, bounded tool access, persistent state, human control, auditability, and a safe improvement loop.
 
 The project runs locally in deterministic demo mode without an API key, paid service, account, or network connection.
+
+## What's new in v3
+
+v3 adds a **React + TypeScript console** and a set of agentic-AI capabilities on top of the governed v2 core. The full design (architecture, data model, threat model, evaluation, scaling path, and ADRs) is in **[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md)**.
+
+| Area | v3 capability |
+|---|---|
+| Retrieval | Hybrid RAG: BM25 + dense vectors fused with Reciprocal Rank Fusion, then MMR diversification; a persistent **knowledge base** with sentence-aware chunking |
+| Verification | **Semantic grounding judge** (lexical offline, or LLM-as-judge) on top of the citation and number checks; run-level faithfulness score |
+| Generation | Optional **abstractive writer** (generate-then-verify) with an extractive fallback |
+| Governance | **Policy-as-code** editable at runtime (approval threshold, recipient allowlist, per-tool overrides, blocked terms); **guardrails** for prompt injection (noisy-OR scoring), Luhn-validated PII, secrets, and outbound redaction |
+| Tools | `data.analyze` (table statistics) and `task.create` (medium-risk, policy-gated) |
+| Memory | Adaptive recall (relevance × quality × recency decay, pins), run insights, 👍/👎 reinforcement |
+| Operations | Live **SSE** streaming, OpenTelemetry-style **trace waterfall**, token and cost metering, Prometheus `/metrics`, cancel and replay, optional bearer-token auth, multi-stage non-root Docker image |
+| Console | Mission control, run composer with a live guardrail preview, live agent graph, cited brief with an evidence inspector, approvals inbox, knowledge and memory playgrounds, policy editor, evaluation charts, ⌘K palette, light and dark themes |
+
+```bash
+pip install -e '.[dev]' && make web          # build the console into the package
+AI_WORKFORCE_PROVIDER=demo workforce serve   # open http://127.0.0.1:8000  (v2 dashboard: /classic)
+```
+
+The 12 auto-graded scenarios (L1–L12) in **New run** exercise every capability offline. The v3 features are opt-in through app settings, so the committed benchmark in `artifacts/evaluation/` still reproduces exactly.
 
 ## Table of contents
 

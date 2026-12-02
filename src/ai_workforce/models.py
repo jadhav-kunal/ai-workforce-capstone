@@ -20,6 +20,10 @@ class RunStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+
+TERMINAL_RUN_STATUSES = {"completed", "failed", "rejected", "cancelled"}
 
 
 class StepStatus(str, Enum):

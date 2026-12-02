@@ -182,6 +182,10 @@ class PlannerAgent:
                 arguments = self.tools.validate_arguments(proposal.tool, proposal.arguments)
             except ToolError as exc:
                 raise PlanValidationError(str(exc)) from exc
+            if proposal.tool == "task.create" and "content.synthesize" not in available_outputs:
+                raise PlanValidationError(
+                    "Task step requires a completed or earlier synthesis step"
+                )
             if proposal.tool == "app.message":
                 if "content.synthesize" not in available_outputs:
                     raise PlanValidationError(
@@ -210,17 +214,23 @@ class PlannerAgent:
 class CriticAgent:
     name = "critic"
 
-    def __init__(self, provider: LLMProvider, repository: Repository):
+    def __init__(
+        self, provider: LLMProvider, repository: Repository, judge: Optional[Any] = None
+    ):
         self.provider = provider
         self.repository = repository
+        self.judge = judge  # Optional SemanticJudge; None keeps the v2 code-only critic.
 
     def evaluate_draft(self, run: Run) -> dict[str, Any]:
         outputs = [step.output for step in run.plan if step.output]
         passages: dict[str, str] = {}
         calculations: list[dict[str, Any]] = []
+        analyses: list[dict[str, Any]] = []
         deliverable: dict[str, Any] = {}
         source_count = 0
         for output in outputs:
+            if output.get("analysis"):
+                analyses.append(output["analysis"])
             source_count += int(output.get("source_count", 0))
             for finding in output.get("findings", []):
                 passages[str(finding.get("id", ""))] = str(finding.get("content", ""))
@@ -230,11 +240,21 @@ class CriticAgent:
                 deliverable = output["deliverable"]
         claims = deliverable.get("claims", [])
         verdicts = [
-            self._check_claim(claim, passages, calculations, source_count) for claim in claims
+            self._check_claim(claim, passages, calculations, source_count, analyses)
+            for claim in claims
         ]
         passed = bool(verdicts) and all(verdict["supported"] for verdict in verdicts)
         notes = [verdict["reason"] for verdict in verdicts if not verdict["supported"]]
+        extra: dict[str, Any] = {}
+        if self.judge is not None:
+            from .judge import faithfulness
+
+            extra = {
+                "faithfulness": faithfulness(verdicts),
+                "judge": {"mode": self.judge.mode, "strict": self.judge.strict},
+            }
         return {
+            **extra,
             "passed": passed,
             "evidence_mode": "supplied_sources" if source_count else "hypothesis",
             "claim_verdicts": verdicts,
@@ -286,6 +306,7 @@ class CriticAgent:
         passages: dict[str, str],
         calculations: list[dict[str, Any]],
         source_count: int,
+        analyses: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         text = str(claim.get("text", ""))
         kind = str(claim.get("kind", "evidence"))
@@ -306,13 +327,23 @@ class CriticAgent:
                 ),
             }
         invalid_citations = [
-            citation for citation in citations if citation != "CALC" and citation not in passages
+            citation
+            for citation in citations
+            if citation not in {"CALC", "DATA"} and citation not in passages
         ]
+        if "DATA" in citations and not analyses:
+            invalid_citations.append("DATA")
         support_text = " ".join(passages.get(citation, "") for citation in citations)
         if "CALC" in citations:
             support_text += " " + " ".join(
                 f"{item['expression']} {item['value']}" for item in calculations
             )
+        if "DATA" in citations:
+            for analysis in analyses or []:
+                for column, stats in analysis.get("columns", {}).items():
+                    support_text += f" {column} " + " ".join(
+                        f"{name} {value}" for name, value in stats.items()
+                    )
         claim_numbers = self._numbers(text_without_citations)
         supported_numbers = self._numbers(support_text)
         number_ok = claim_numbers.issubset(supported_numbers)
@@ -326,13 +357,22 @@ class CriticAgent:
             reason = "Claim contains a number not found in its supporting observation."
         else:
             reason = "Citation and numeric checks passed."
-        return {
+        verdict = {
             "text": text,
             "kind": kind,
             "citations": citations,
             "supported": supported,
             "reason": reason,
         }
+        if self.judge is not None and kind == "evidence" and citation_ok:
+            semantic = self.judge.assess(text, support_text)
+            verdict["semantic"] = semantic
+            if self.judge.strict and supported and semantic.get("verdict") == "unsupported":
+                verdict["supported"] = False
+                verdict["reason"] = (
+                    "Semantic judge: the cited passage does not support the claim's meaning."
+                )
+        return verdict
 
     @staticmethod
     def _numbers(value: str) -> set[str]:

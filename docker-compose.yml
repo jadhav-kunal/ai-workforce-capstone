@@ -6,6 +6,9 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      AI_WORKFORCE_DB: /app/data/workforce.db
+      AI_WORKFORCE_OUTBOX: /app/data/outbox
+      AI_WORKFORCE_TASKS: /app/data/tasks
     volumes:
       - ./data:/app/data
-
