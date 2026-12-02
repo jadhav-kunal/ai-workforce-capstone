@@ -1,6 +1,8 @@
 import type {
   Approval,
+  CaseStudy,
   Collection,
+  DemoCorpus,
   Evaluation,
   KDocument,
   Lesson,
@@ -87,6 +89,9 @@ export const api = {
   createCollection: (name: string, description = '') =>
     post<Collection>('/api/knowledge/collections', { name, description }),
   seedDemo: () => post<Collection>('/api/knowledge/demo'),
+  demoCorpora: () => request<DemoCorpus[]>('/api/knowledge/demos'),
+  seedCorpus: (key: string) => post<Collection>(`/api/knowledge/demos/${key}`),
+  cases: () => request<CaseStudy[]>('/api/cases'),
   deleteCollection: (id: string) => request(`/api/knowledge/collections/${id}`, { method: 'DELETE' }),
   documents: (id: string) => request<KDocument[]>(`/api/knowledge/collections/${id}/documents`),
   addDocument: (id: string, title: string, text: string) =>

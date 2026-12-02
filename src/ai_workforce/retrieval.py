@@ -258,8 +258,14 @@ class HybridRetriever:
         for rank, index in enumerate(bm25_order, start=1):
             scored[index].bm25_rank = rank
 
-        document_vectors = vectors if vectors is not None else self.embedder.embed(texts)
         query_vector = self.embedder.embed([query])[0]
+        document_vectors = vectors
+        if document_vectors is None or document_vectors.shape[1] != query_vector.shape[0]:
+            document_vectors = self.embedder.embed(texts)
+        if document_vectors.shape[1] != query_vector.shape[0]:
+            # The provider recovered or degraded mid-search: fall back to one consistent space.
+            fallback = HashingEmbedder()
+            document_vectors, query_vector = fallback.embed(texts), fallback.embed([query])[0]
         dense_scores = document_vectors @ query_vector if len(document_vectors) else []
         for item, score in zip(scored, dense_scores):
             item.dense = float(score)

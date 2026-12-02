@@ -5,6 +5,7 @@ import {
   Activity,
   BookOpen,
   Brain,
+  Briefcase,
   FlaskConical,
   Gauge,
   History,
@@ -26,6 +27,7 @@ import { useActivityStream } from '@/lib/stream'
 
 const NAV: { to: string; label: string; icon: LucideIcon; group: string }[] = [
   { to: '/', label: 'Mission control', icon: Gauge, group: 'Operate' },
+  { to: '/cases', label: 'Case studies', icon: Briefcase, group: 'Operate' },
   { to: '/new', label: 'New run', icon: PlusCircle, group: 'Operate' },
   { to: '/runs', label: 'Run history', icon: History, group: 'Operate' },
   { to: '/approvals', label: 'Approvals', icon: Inbox, group: 'Operate' },
@@ -51,6 +53,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const { data: approvals } = useQuery({ queryKey: ['approvals'], queryFn: ({ signal }) => api.approvals(signal), refetchInterval: 15000 })
   const { data: health } = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 30000 })
+  const { data: cases } = useQuery({ queryKey: ['cases'], queryFn: api.cases, staleTime: Infinity })
   const connected = useActivityStream((event) => {
     if (event.type === 'approval.requested') {
       toast.warning('Human decision required', {
@@ -134,7 +137,7 @@ export function Layout({ children }: { children: ReactNode }) {
             {connected ? 'Live stream connected' : 'Reconnecting…'}
           </div>
           <div className="mt-1 truncate">
-            {health ? `${health.provider === 'demo' ? 'Offline demo' : health.provider} · ${health.model}` : '—'}
+            {health ? (health.provider === 'demo' ? 'Offline demo · scripted' : `Live · ${health.model}`) : '—'}
           </div>
         </div>
       </aside>
@@ -218,6 +221,25 @@ export function Layout({ children }: { children: ReactNode }) {
                 <item.icon className="size-4" aria-hidden /> {item.label}
               </Command.Item>
             ))}
+          </Command.Group>
+          <Command.Group heading="Case studies" className="text-[11px] text-faint [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5">
+            {(cases ?? []).flatMap((study) =>
+              study.examples.map((example) => (
+                <Command.Item
+                  key={example.id}
+                  value={`case ${example.id} ${example.title} ${study.title}`}
+                  onSelect={() => {
+                    navigate(`/new?case=${example.id}`)
+                    setPaletteOpen(false)
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-fg data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent"
+                >
+                  <span className="w-8 font-mono text-xs text-muted">{example.id}</span>
+                  {example.title}
+                  <span className="ml-auto truncate text-xs text-muted">{study.organization.split(' (')[0]}</span>
+                </Command.Item>
+              )),
+            )}
           </Command.Group>
           <Command.Group heading="Scenarios" className="text-[11px] text-faint [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5">
             {SCENARIOS.map((scenario) => (

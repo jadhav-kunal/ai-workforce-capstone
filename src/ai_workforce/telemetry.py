@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -91,22 +92,21 @@ class NullTracer:
 class Tracer(NullTracer):
     def __init__(self, sink: Any):
         self.sink = sink  # anything with add_span(dict)
-        self._local = threading.local()
-
-    def _stack(self) -> list[Span]:
-        if not hasattr(self._local, "stack"):
-            self._local.stack = []
-        return self._local.stack
+        # An immutable stack in a ContextVar: copied into worker threads via copy_context(),
+        # so parallel judge calls still attach to the span that spawned them.
+        self._stack_var: ContextVar[tuple[Span, ...]] = ContextVar(
+            f"workforce_spans_{id(self)}", default=()
+        )
 
     def current_run_id(self) -> Optional[str]:
-        stack = self._stack()
+        stack = self._stack_var.get()
         return stack[-1].run_id if stack else None
 
     @contextmanager
     def span(
         self, name: str, kind: str, run_id: Optional[str] = None, **attributes: Any
     ) -> Iterator[Span]:
-        stack = self._stack()
+        stack = self._stack_var.get()
         parent = stack[-1] if stack else None
         span = Span(
             name=name,
@@ -115,7 +115,7 @@ class Tracer(NullTracer):
             parent_id=parent.id if parent else None,
             attributes=dict(attributes),
         )
-        stack.append(span)
+        token = self._stack_var.set(stack + (span,))
         try:
             yield span
         except BaseException as exc:
@@ -123,7 +123,7 @@ class Tracer(NullTracer):
             span.attributes["error"] = f"{type(exc).__name__}: {exc}"[:500]
             raise
         finally:
-            stack.pop()
+            self._stack_var.reset(token)
             span.duration_ms = (time.perf_counter() - span.start_perf) * 1000
             if span.run_id:
                 try:

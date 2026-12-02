@@ -59,6 +59,12 @@ class Settings:
         default_factory=lambda: os.getenv("AI_WORKFORCE_MEMORY", "adaptive")
     )  # bm25 | adaptive
     api_token: str = field(default_factory=lambda: os.getenv("AI_WORKFORCE_API_TOKEN", ""))
+    judge_model: str = field(
+        default_factory=lambda: os.getenv("AI_WORKFORCE_JUDGE_MODEL", "")
+    )  # empty = same model as the planner
+    reasoning_effort: str = field(
+        default_factory=lambda: os.getenv("AI_WORKFORCE_REASONING_EFFORT", "")
+    )  # low | medium | high, for reasoning models such as gpt-oss; empty = provider default
 
     def ensure_directories(self) -> None:
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +78,8 @@ class Settings:
             "retrieval_mode": self.retrieval_mode,
             "embeddings": self.embeddings,
             "judge_mode": self.judge_mode,
+            "judge_model": (self.judge_model or self.model) if self.provider != "demo" else "",
+            "reasoning_effort": self.reasoning_effort or "default",
             "judge_strict": self.judge_strict,
             "writer_mode": self.writer_mode,
             "extended_tools": self.extended_tools,

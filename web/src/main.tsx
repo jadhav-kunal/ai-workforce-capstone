@@ -10,6 +10,7 @@ import './index.css'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const NewRun = lazy(() => import('./pages/NewRun'))
+const Cases = lazy(() => import('./pages/Cases'))
 const Runs = lazy(() => import('./pages/Runs'))
 const RunDetail = lazy(() => import('./pages/RunDetail'))
 const Approvals = lazy(() => import('./pages/Approvals'))
@@ -43,6 +44,7 @@ createRoot(document.getElementById('root')!).render(
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/new" element={<NewRun />} />
+              <Route path="/cases" element={<Cases />} />
               <Route path="/runs" element={<Runs />} />
               <Route path="/runs/:id" element={<RunDetail />} />
               <Route path="/approvals" element={<Approvals />} />

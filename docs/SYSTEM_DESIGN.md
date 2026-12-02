@@ -296,6 +296,12 @@ Ingestion pipeline: **guardrail scan → sentence-aware chunking with one-senten
 
   A rejected draft falls back to extractive output and is recorded as `writer: extractive_fallback`. This is **generate-then-verify**: the model proposes, deterministic checks dispose.
 
+  Three more deterministic steps run on every model draft:
+  1. **Citation repair.** If a claim repeats a figure that appears verbatim in another retrieved passage, or in CALC or DATA, that ID is added. This fixes attribution only; a figure found in no source is left for the critic to reject.
+  2. **Required results.** If the draft leaves out the calculator or table result, the deterministic CALC or DATA claim is appended.
+  3. **Pruning** (app setting `prune_unsupported`). A claim that is still unsupported after the one revision is removed, recorded as `critic.pruned`, instead of failing the whole step. Pruning only ever deletes content.
+- The writer prompt forbids model arithmetic. Live testing caught "180 × 2 = 360" written by the model with no source, and the critic rejected it.
+
 ### 6.7 Critic and semantic judge (`agents.py`, `judge.py`)
 
 Three layers per claim:
@@ -586,9 +592,10 @@ On FinQA, P reaches **63.6% (42/66)** task success, against B0 62.1% and B1 0%: 
 
 | Layer | What | How to run |
 |---|---|---|
-| Unit and integration | **95 tests**, 88% statement coverage, run on Python 3.9 and 3.14: tools, workflow, idempotency, concurrency, evaluation, and the v3 platform (retrieval maths, guardrails, policy monotonicity, tracing, memory, knowledge base, SSE, auth, LLM-path fakes) | `pytest` |
+| Unit and integration | **109 tests**, run on Python 3.9 and 3.14: tools, workflow, idempotency, concurrency, evaluation, and the v3 platform (retrieval maths, guardrails, policy monotonicity, tracing, memory, knowledge base, SSE, auth, LLM-path fakes) | `pytest` |
 | Static | ruff (E, F, I, UP); TypeScript strict `tsc --noEmit` | `make check` |
 | End-to-end UI | **12 auto-graded scenarios (L1–L12, 44 checks)** driven through the real React console in headless Chrome: approve, reject, injection, forged approval, sandbox, recovery, memory, analytics with a governed task, knowledge-base RAG | Scenario library in the console; each run shows *n/n checks* |
+| Case studies | 3 real-world problems × 3 examples with expected answers: offline in CI (`tests/test_case_studies.py`), and live through `scripts/run_case_studies.py`. 3 live rounds of 9/9 on ASU Voyager | `python scripts/run_case_studies.py` |
 | Benchmark | 176 offline runs, diffed against committed artifacts; 576 live runs | `workforce eval …` |
 
 The final end-to-end pass recorded **44/44 checks and 0 console errors**.
@@ -605,6 +612,8 @@ The final end-to-end pass recorded **44/44 checks and 0 console errors**.
 | `AI_WORKFORCE_RETRIEVAL` | `hybrid` | `bm25` · `dense` · `hybrid` |
 | `AI_WORKFORCE_EMBEDDINGS` · `AI_WORKFORCE_EMBEDDING_MODEL` | `hashing` | `hashing` (offline) or `provider` |
 | `AI_WORKFORCE_JUDGE` · `AI_WORKFORCE_JUDGE_STRICT` | `lexical` · `false` | `off` · `lexical` · `llm`; strict makes the judge gating |
+| `AI_WORKFORCE_JUDGE_MODEL` | *(planner model)* | A separate, faster judge model (live setup: `qwen3-30b-a3b`, about 1 s per claim) |
+| `AI_WORKFORCE_REASONING_EFFORT` | *(provider default)* | `low` / `medium` / `high` for reasoning models such as gpt-oss |
 | `AI_WORKFORCE_WRITER` | `extractive` | `extractive` · `abstractive` |
 | `AI_WORKFORCE_EXTENDED_TOOLS` | `true` | Registers `data.analyze` and `task.create` |
 | `AI_WORKFORCE_MEMORY` | `adaptive` | `bm25` · `adaptive` |
@@ -621,7 +630,7 @@ The final end-to-end pass recorded **44/44 checks and 0 console errors**.
 # Backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-pytest                                   # 95 tests, offline
+pytest                                   # 109 tests, offline
 
 # Frontend (Node 20+)
 make web                                 # builds into src/ai_workforce/web

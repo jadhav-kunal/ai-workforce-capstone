@@ -15,6 +15,7 @@ Routes
 import asyncio
 import json
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .config import get_settings
 from .db import Repository
-from .demo_corpus import DEMO_COLLECTION, DEMO_DOCUMENTS
+from .demo_corpus import CASE_STUDIES, CORPORA, DEMO_CHUNK_CHARS
 from .guardrails import redact, scan
 from .judge import SemanticJudge
 from .knowledge import KnowledgeBase, KnowledgeError
@@ -129,10 +130,24 @@ def get_orchestrator() -> WorkforceOrchestrator:
     repository = Repository(settings.database_path)
     tracer = Tracer(repository)
     base_provider = create_provider(
-        settings.provider, settings.api_key, settings.model, settings.base_url
+        settings.provider,
+        settings.api_key,
+        settings.model,
+        settings.base_url,
+        settings.reasoning_effort,
     )
     model_label = settings.model if settings.provider != "demo" else "scripted-offline"
     provider = InstrumentedProvider(base_provider, tracer, model_label)
+    # Grounding verdicts are a narrow classification task: a smaller, faster model can judge
+    # while the main model plans and writes.
+    judge_provider = provider
+    separate_judge = settings.judge_model and settings.judge_model != settings.model
+    if settings.provider != "demo" and separate_judge:
+        judge_provider = InstrumentedProvider(
+            create_provider("openai", settings.api_key, settings.judge_model, settings.base_url),
+            tracer,
+            settings.judge_model,
+        )
     policy = _load_policy(repository)
     embedder = create_embedder(
         settings.embeddings, settings.api_key, settings.base_url, settings.embedding_model
@@ -163,16 +178,19 @@ def get_orchestrator() -> WorkforceOrchestrator:
         tasks_dir=settings.tasks_path,
         writer_mode=settings.writer_mode,
         writer_provider=provider if settings.provider != "demo" else None,
+        max_evidence_claims=5,
     )
     orchestrator = WorkforceOrchestrator(
         repository=repository,
         provider=provider,
         tools=tools,
         auto_approve=settings.auto_approve,
-        config=ExecutionConfig(memory_mode=settings.memory_mode, learn_insights=True),
+        config=ExecutionConfig(
+            memory_mode=settings.memory_mode, learn_insights=True, prune_unsupported=True
+        ),
         policy=policy,
         tracer=tracer,
-        judge=SemanticJudge(settings.judge_mode, provider, settings.judge_strict),
+        judge=SemanticJudge(settings.judge_mode, judge_provider, settings.judge_strict),
     )
     orchestrator.knowledge = knowledge  # type: ignore[attr-defined]
     holder["orchestrator"] = orchestrator
@@ -181,6 +199,34 @@ def get_orchestrator() -> WorkforceOrchestrator:
 
 def _knowledge() -> KnowledgeBase:
     return get_orchestrator().knowledge  # type: ignore[attr-defined,no-any-return]
+
+
+_SEED_LOCK = threading.Lock()
+
+
+def seed_corpus(key: str) -> dict[str, Any]:
+    """Create a demo knowledge base once (idempotent by name) and return its collection."""
+    if key not in CORPORA:
+        raise KeyError(key)
+    with _SEED_LOCK:  # concurrent requests must not ingest the same corpus twice
+        return _seed_corpus_locked(key)
+
+
+def _seed_corpus_locked(key: str) -> dict[str, Any]:
+    corpus = CORPORA[key]
+    repository = get_orchestrator().repository
+    existing = next(
+        (item for item in repository.list_collections() if item["name"] == corpus["name"]), None
+    )
+    if existing and existing["documents"]:
+        return existing
+    knowledge = _knowledge()
+    collection = existing or knowledge.create_collection(corpus["name"], corpus["description"])
+    for document in corpus["documents"]:
+        knowledge.ingest(
+            collection["id"], document["title"], document["text"], "demo", DEMO_CHUNK_CHARS
+        )
+    return repository.get_collection(collection["id"]) or collection
 
 
 def require_token(authorization: Optional[str] = Header(default=None)) -> None:
@@ -493,21 +539,33 @@ def create_app() -> FastAPI:
 
     @app.post("/api/knowledge/demo", status_code=201, dependencies=write)
     def seed_demo() -> dict[str, Any]:
-        knowledge = _knowledge()
-        existing = next(
-            (
-                item
-                for item in get_orchestrator().repository.list_collections()
-                if item["name"] == DEMO_COLLECTION["name"]
-            ),
-            None,
-        )
-        if existing:
-            return existing
-        collection = knowledge.create_collection(**DEMO_COLLECTION)
-        for document in DEMO_DOCUMENTS:
-            knowledge.ingest(collection["id"], document["title"], document["text"], "demo")
-        return get_orchestrator().repository.get_collection(collection["id"]) or collection
+        return seed_corpus("support")
+
+    @app.get("/api/knowledge/demos")
+    def demo_corpora() -> list[dict[str, Any]]:
+        seeded = {item["name"]: item for item in get_orchestrator().repository.list_collections()}
+        return [
+            {
+                "key": key,
+                "name": corpus["name"],
+                "description": corpus["description"],
+                "documents": [document["title"] for document in corpus["documents"]],
+                "collection": seeded.get(corpus["name"]),
+            }
+            for key, corpus in CORPORA.items()
+        ]
+
+    @app.post("/api/knowledge/demos/{key}", status_code=201, dependencies=write)
+    def seed_demo_corpus(key: str) -> dict[str, Any]:
+        try:
+            return seed_corpus(key)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Unknown demo knowledge base") from exc
+
+    @app.get("/api/cases")
+    def case_studies() -> list[dict[str, Any]]:
+        """Real-world case studies: problem statement, knowledge base, runnable examples."""
+        return CASE_STUDIES
 
     @app.delete("/api/knowledge/collections/{collection_id}", dependencies=write)
     def delete_collection(collection_id: str) -> dict[str, bool]:

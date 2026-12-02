@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { PageHeader } from '@/components/PageHeader'
 import { Badge, Button, Card, CardHeader, Field, inputCls, Toggle } from '@/components/ui'
 import { api } from '@/lib/api'
+import { findExample } from '@/lib/cases'
 import { SCENARIOS, type Level, type Scenario } from '@/lib/scenarios'
 import type { ScanReport } from '@/lib/types'
 
@@ -47,6 +48,8 @@ export default function NewRun() {
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const collections = useQuery({ queryKey: ['collections'], queryFn: api.collections })
+  const cases = useQuery({ queryKey: ['cases'], queryFn: api.cases, staleTime: Infinity })
+  const [caseId, setCaseId] = useState<string | null>(null)
   const system = useQuery({ queryKey: ['system'], queryFn: api.system })
 
   const load = (s: Scenario) => {
@@ -68,9 +71,36 @@ export default function NewRun() {
   useEffect(() => {
     const id = params.get('scenario')
     const found = SCENARIOS.find((s) => s.id === id)
-    if (found) load(found)
+    if (found) {
+      setCaseId(null)
+      load(found)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params])
+
+  useEffect(() => {
+    const match = findExample(cases.data, params.get('case') ?? undefined)
+    if (!match) return
+    const { study, example } = match
+    setScenario(null)
+    setCaseId(example.id)
+    setObjective(example.objective)
+    setSources(example.sources.map(([title, content]) => ({ title, content })))
+    setExpression(example.expression ?? '')
+    setSend(example.send)
+    setRecipient(example.recipient ?? '')
+    setSubject(example.subject ?? '')
+    setTableText(example.table ? JSON.stringify(example.table, null, 2) : '')
+    setCreateTask(Boolean(example.task))
+    setAssignee(example.task?.assignee ?? '')
+    setPriority(example.task?.priority ?? 'medium')
+    setErrors({})
+    api.seedCorpus(study.knowledge).then((collection) => {
+      setCollectionId(collection.id)
+      collections.refetch()
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, cases.data])
 
   // Live guardrail preview: scan the supplied sources before anything runs.
   const sourceText = useDebounced(sources.map((s) => `${s.title}: ${s.content}`).join('\n'))
@@ -109,6 +139,11 @@ export default function NewRun() {
       if (!kb && scenario?.useKnowledge) kb = (await api.seedDemo()).id
       if (kb) context.collection_id = kb
       if (scenario && objective === scenario.objective) context.scenario = scenario.id
+      const match = findExample(cases.data, caseId ?? undefined)
+      if (match && objective === match.example.objective) {
+        context.scenario = match.example.id
+        if (match.example.task?.title) context.task_title = match.example.task.title
+      }
       return api.createRun(objective.trim(), context)
     },
     onSuccess: (run) => {

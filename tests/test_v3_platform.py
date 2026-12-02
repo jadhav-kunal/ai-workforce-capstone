@@ -460,3 +460,73 @@ def test_abstractive_writer_accepts_valid_and_rejects_forged_citations() -> None
                                     "citations": ["S1"]}]})
     blocked = SynthesisTool("abstractive", ScriptedModel([leaky])).execute(_synthesis_context())
     assert blocked["writer"] == "extractive_fallback"
+
+
+def test_citation_repair_adds_missing_source_but_never_invents_support() -> None:
+    from ai_workforce.tools import SynthesisTool
+
+    evidence = [
+        {"id": "S1", "content": "Measured November uptime was 99.70%."},
+        {"id": "K1", "content": "Below 99.95% but at or above 99.0%, the credit is 10%."},
+    ]
+    claims = [
+        {"text": "Uptime of 99.70% triggers the 10% tier [K1]", "citations": ["K1"],
+         "kind": "evidence"},
+        {"text": "The credit is $4,800 [CALC]", "citations": ["CALC"], "kind": "calculation"},
+        {"text": "Revenue rose 37% [K1]", "citations": ["K1"], "kind": "evidence"},
+    ]
+    calcs = [{"expression": "48000 * 0.10", "value": 4800.0}]
+    SynthesisTool._repair_citations(claims, evidence, calcs, [])
+    assert claims[0]["citations"] == ["K1", "S1"] and claims[0]["citations_repaired"] == ["S1"]
+    assert claims[1]["citations"] == ["CALC"] and "citations_repaired" not in claims[1]
+    assert claims[2]["citations"] == ["K1"], "an invented figure must stay unsupported"
+
+
+def test_unsupported_claim_is_pruned_after_revision(tmp_path: Path) -> None:
+    from ai_workforce.tools import (
+        AppMessageTool,
+        KnowledgeSearchTool,
+        SafeCalculatorTool,
+        SynthesisTool,
+    )
+
+    draft = json.dumps({
+        "claims": [
+            {"text": "The team receives 1,200 tickets per month.", "citations": ["S1"]},
+            {"text": "That is 14,400 tickets a year.", "citations": ["S1"]},  # model arithmetic
+        ],
+        "recommendations": ["Pilot first"],
+    })
+    writer = SynthesisTool("abstractive", ScriptedModel([draft, draft]))
+    tools = ToolRegistry([KnowledgeSearchTool(), SafeCalculatorTool(), writer,
+                          AppMessageTool(str(tmp_path / "outbox"))])
+    orchestrator = WorkforceOrchestrator(
+        Repository(str(tmp_path / "p.db")), DemoProvider(), tools,
+        config=ExecutionConfig(prune_unsupported=True),
+    )
+    run = orchestrator.create_run(
+        "Summarize monthly ticket volume",
+        {"sources": [{"title": "Volume", "content": "The team receives 1,200 tickets per month."}],
+         "send_message": False},
+    )
+    run = orchestrator.execute(run.id)
+    assert run.status == RunStatus.COMPLETED
+    brief = next(s.output for s in run.plan if s.tool == "content.synthesize")["deliverable"]
+    kept = [c["text"] for c in brief["claims"]]
+    assert kept == ["The team receives 1,200 tickets per month. [S1]"]
+    assert "14400" in brief["pruned_claims"][0]["reason"]
+    events = [e["type"] for e in orchestrator.repository.get_events(run.id)]
+    assert "critic.pruned" in events and "plan.replanned" not in events
+
+
+def test_abstractive_writer_always_reports_computed_results() -> None:
+    from ai_workforce.tools import SynthesisTool
+
+    context = _synthesis_context()
+    context.prior_outputs.append({"expression": "1200 * 12", "value": 14400})
+    claim = {"text": "Volume is 1,200 tickets monthly", "citations": ["S1"]}
+    draft = json.dumps({"claims": [claim]})
+    output = SynthesisTool("abstractive", ScriptedModel([draft])).execute(context)
+    claims = output["deliverable"]["claims"]
+    assert output["writer"] == "abstractive"
+    assert claims[-1]["citations"] == ["CALC"] and "14400" in claims[-1]["text"]
